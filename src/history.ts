@@ -147,3 +147,30 @@ export function restoredFields(current: Fields | undefined, revision: Revision, 
   }
   return out;
 }
+
+export interface RestorePlan {
+  revision: Revision;
+  current?: Fields;
+  next: Fields;
+  changed: string[];
+}
+
+/** What restoring `id` to revision `rev` would write to its JSON. Throws with a user-facing reason. */
+export async function planRestore(store: JsonStore, history: HistoryStore, id: string, rev: number, executionColumns: string[]): Promise<RestorePlan> {
+  const revisions = await history.read(id);
+  const revision = revisions.find((r) => r.rev === rev);
+  if (!revision) throw new Error(revisions.length === 0 ? `TC "${id}"의 이력 없음 (sync --apply 후 기록됨)` : `Revision "${rev}" 없음 (r1~r${revisions.at(-1)!.rev})`);
+  if (revision.kind === "deleted") throw new Error(`r${rev}은 삭제 표시라 되돌릴 내용이 없음: 그 앞 Revision을 고르세요`);
+  const local = await store.readAll();
+  const bad = local.unreadable.find((n) => n === JsonStore.fileName(id));
+  if (bad) throw new Error(`JSON 파일 ${bad}을 읽지 못함: 먼저 고치세요`);
+  const current = local.records.get(id);
+  const next = restoredFields(current, revision, executionColumns);
+  return { revision, current, next, changed: changedFields(current ?? {}, next) };
+}
+
+/** Write a restore plan to JSON and mark it in history. The sheet follows on the next sync. */
+export async function applyRestore(store: JsonStore, history: HistoryStore, id: string, plan: RestorePlan, executionColumns: string[]): Promise<Revision> {
+  await store.write(id, plan.next);
+  return history.append({ kind: "restore", from: plan.revision.rev, fields: definitionFields(plan.next, executionColumns) }, id);
+}

@@ -24,6 +24,21 @@ pnpm test; pnpm typecheck
 
 Google 없이 해 보기: `examples/config.file.json`은 `examples/sample-sheet.json`을 시트 대신 쓴다. 이 파일들은 반영 시 바뀌므로 복사본으로 실행한다.
 
+## 로컬 대시보드 (작업대)
+
+Sheets는 동료와 나누는 배포 면이고, TC 관리·JSON 편집·적용 전 확인은 이 대시보드에서 한다.
+
+```powershell
+pnpm dev --config <설정>                        # = node src/cli.ts serve, 기본 포트 4317 (`--` 없이)
+node src/cli.ts serve --port 4400 --config <설정>
+```
+
+- **행**: 탭의 TC를 표로 본다(Preview 후에는 시트 열 순서). 행을 고르면 JSON(저장 형식), 펼친 보기(조각·맥락), 편집(열별 양식 또는 JSON 원문), 이력(Revision·복원)을 본다. 저장·새 TC·삭제는 로컬 JSON만 바꾼다.
+- **Preview**: "시트 읽고 Preview"를 누를 때만 시트를 읽는다. 적용 후 시트 모습을 그리고, 시트에 쓰게 될 칸을 칠한다(마우스를 올리면 지금 값). 들어온 변경(시트→JSON), 충돌, 보류, 주의를 함께 보여 준다. "적용"은 `sync --apply`와 같다.
+- **시트·탭**: 등록된 source, TC 수, 마지막 적용 시각, Preview로 읽은 헤더 상태. 탭 추가·헤더 준비는 아직 CLI `init`.
+- Preview 이후 JSON 파일이나 동기화 기준이 바뀌면(대시보드나 다른 편집기, CLI) 그 Preview는 적용되지 않는다. 다시 Preview한다. CLI `sync --apply`에도 같은 검사가 걸린다.
+- 127.0.0.1에서만 열린다. API는 실행할 때마다 새로 만드는 토큰과 로컬 Host만 받으므로 다른 웹 페이지가 대신 호출할 수 없다. 같은 폴더에서 CLI sync와 동시에 쓰지 않는다.
+
 ## 여러 시트 (sources)
 
 탭 하나면 설정에 `"sheet": "TC"`만 둔다(JSON은 `data/tcs/`). 여러 탭·여러 스프레드시트 파일은 `sheet` 대신 `sources`에 등록한다.

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="tc2j-token" content="__TC2J_TOKEN__">
+  <title>tc-to-json 작업대</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">tc-to-json <span>작업대</span></div>
+    <label class="source">탭 <select id="source"></select></label>
+    <nav id="views">
+      <button data-view="rows" class="on">행</button>
+      <button data-view="preview">Preview</button>
+      <button data-view="sources">시트·탭</button>
+    </nav>
+    <div id="status" class="status" role="status"></div>
+  </header>
+
+  <main>
+    <section id="view-rows" class="view on">
+      <div class="rows-pane">
+        <div class="toolbar">
+          <input id="filter" type="search" placeholder="ID·내용 검색">
+          <button id="new-tc">새 TC</button>
+          <span id="row-count" class="muted"></span>
+        </div>
+        <div class="table-wrap"><table id="rows" class="grid"></table></div>
+        <ul id="row-issues" class="issues"></ul>
+      </div>
+      <aside id="detail" class="detail">
+        <p class="muted">행을 고르면 JSON·편집·이력이 여기에 나옵니다.</p>
+      </aside>
+    </section>
+
+    <section id="view-preview" class="view">
+      <div class="toolbar">
+        <button id="run-preview" class="primary">시트 읽고 Preview</button>
+        <button id="apply" class="danger" disabled>적용</button>
+        <span id="preview-note" class="muted">시트는 이 버튼을 누를 때만 읽습니다. 적용 전까지 아무것도 쓰지 않습니다.</span>
+      </div>
+      <div id="preview"></div>
+    </section>
+
+    <section id="view-sources" class="view">
+      <div id="sources"></div>
+    </section>
+  </main>
+</body>
+</html>

@@ -3,7 +3,8 @@ import { HistoryStore, type Revision } from "./history.ts";
 import { parseContext } from "./context.ts";
 import { checkFragments, parseFragmentTable, type Fragments } from "./fragments.ts";
 import { merge3, type MergeResult, type Side } from "./merge.ts";
-import { fieldValue, hashFields, type Fields } from "./model.ts";
+import { createHash } from "node:crypto";
+import { canonicalize, fieldValue, hashFields, type Fields } from "./model.ts";
 import type { CellWrite, TableProvider } from "./provider.ts";
 import type { JsonStore } from "./store.ts";
 import { parseTable, recordToCells, unknownColumns, type SheetRow } from "./table.ts";
@@ -19,10 +20,24 @@ export interface Plan {
   blockers: string[];
   /** Every TestCase ID seen on either side, for cross-source duplicate checks. */
   ids: Set<string>;
+  /** JSON side as read for this plan (held records included). */
+  local: Side;
+  /** Local JSON + base when planned; apply refuses if either changed since. */
+  fingerprint: string;
 }
 
 export class SheetChangedError extends Error {}
 export class SyncBlockedError extends Error {}
+/** JSON files or the base changed after the plan was made: applying it could undo those edits. */
+export class LocalChangedError extends Error {}
+
+/** Content of the local side (JSON files, unreadable names, base) as one hash. */
+export async function localFingerprint(store: JsonStore): Promise<string> {
+  const local = await store.readAll();
+  const base = await store.readBase();
+  const side = (m: Side) => [...m].sort(([a], [b]) => a.localeCompare(b)).map(([id, f]) => [id, canonicalize(f)]);
+  return createHash("sha256").update(JSON.stringify([side(local.records), [...local.unreadable].sort(), side(base)])).digest("hex");
+}
 
 /** Read both sides and compute what a sync would change. Writes nothing. */
 export async function planSync(cfg: Config, src: Source, provider: TableProvider, store: JsonStore): Promise<Plan> {
@@ -30,6 +45,7 @@ export async function planSync(cfg: Config, src: Source, provider: TableProvider
   const issues = [...table.issues.map((i) => `시트: ${i}`)];
   if (!table.headers.includes(cfg.idColumn)) throw new Error(issues.join("\n"));
 
+  const fingerprint = await localFingerprint(store);
   const local = await store.readAll();
   issues.push(...local.issues.map((i) => `JSON: ${i}`));
   const base = await store.readBase();
@@ -83,7 +99,7 @@ export async function planSync(cfg: Config, src: Source, provider: TableProvider
 
   const blockers = local.unreadable.map((n) => `JSON 파일 ${n}을 읽지 못함: 고치기 전에는 반영하지 않음(삭제로 오인 방지)`);
   const ids = new Set([...table.rows.keys(), ...local.records.keys()]);
-  return { headers: table.headers, sheetRows: table.rows, merge, held, issues, blockers, ids };
+  return { headers: table.headers, sheetRows: table.rows, merge, held, issues, blockers, ids, local: local.records, fingerprint };
 }
 
 /**
@@ -115,6 +131,7 @@ export function duplicateIds(perSource: Array<[string, Set<string>]>): Map<strin
  */
 export async function applySync(cfg: Config, src: Source, provider: TableProvider, store: JsonStore, plan: Plan): Promise<Revision[]> {
   if (plan.blockers.length > 0) throw new SyncBlockedError(plan.blockers.join("\n"));
+  if ((await localFingerprint(store)) !== plan.fingerprint) throw new LocalChangedError("계획 이후 JSON 파일이나 동기화 기준이 바뀜");
   const now = parseTable(await provider.read(src.sheet), cfg.idColumn, cfg.headerRow);
   if (now.headers.join("\u0000") !== plan.headers.join("\u0000")) throw new SheetChangedError("시트 헤더가 계획 이후 바뀜");
 

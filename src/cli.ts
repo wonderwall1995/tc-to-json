@@ -5,12 +5,13 @@ import { executionColumnsOf, loadConfig, selectSources, sourceLabel, type Config
 import { coverage } from "./coverage.ts";
 import { expand, type Fragments } from "./fragments.ts";
 import { parseContext } from "./context.ts";
-import { changedFields, definitionFields, HistoryStore, restoredFields, type Revision } from "./history.ts";
+import { applyRestore, changedFields, HistoryStore, planRestore, type RestorePlan, type Revision } from "./history.ts";
 import { applyInit, planInit, planRename, planSetHeader } from "./init.ts";
 import type { Fields } from "./model.ts";
-import { FileProvider, type TableProvider } from "./provider.ts";
+import type { TableProvider } from "./provider.ts";
+import { providers } from "./providers.ts";
 import { JsonStore, parseJson } from "./store.ts";
-import { applySync, duplicateIds, planSync, readFragments, SheetChangedError, SyncBlockedError, type Plan } from "./sync.ts";
+import { applySync, duplicateIds, LocalChangedError, planSync, readFragments, SheetChangedError, SyncBlockedError, type Plan } from "./sync.ts";
 
 const USAGE = `사용법: node src/cli.ts <명령> [--config tc-to-json.config.json] [--source <key>]
 
@@ -21,33 +22,10 @@ const USAGE = `사용법: node src/cli.ts <명령> [--config tc-to-json.config.j
   coverage <축A> <축B>     로컬 JSON을 두 축으로 교차해 빈 칸(누락 후보)을 보여 줌
   show <ID>                TC 하나를 조각(@참조)을 펼쳐 보여 줌 (여러 source에 같은 ID면 <key>/<ID>)
   history <ID> [--rev N]   TC Revision 목록(바뀐 정의 필드), --rev로 한 Revision의 내용
+  serve [--port 4317]      로컬 대시보드(127.0.0.1): 행·JSON 보기, JSON 편집, Preview, 적용, 이력·restore
   restore <ID> --rev N [--apply]  JSON의 정의 필드를 Revision N으로 되돌림(실행 값 열은 유지). 시트는 다음 sync가 반영
 
   --source <key>           sources 중 하나만 대상으로(set-header·rename-column은 source가 여럿이면 필수)`;
-
-/** One provider per spreadsheet, created on first use. */
-function providers(cfg: Config): (spreadsheetId?: string) => Promise<TableProvider> {
-  const made = new Map<string, Promise<TableProvider>>();
-  return (spreadsheetId) => {
-    const key = spreadsheetId ?? "";
-    let p = made.get(key);
-    if (!p) {
-      p = makeProvider(cfg, spreadsheetId);
-      made.set(key, p);
-    }
-    return p;
-  };
-}
-
-async function makeProvider(cfg: Config, spreadsheetId?: string): Promise<TableProvider> {
-  if (cfg.provider.type === "file") return new FileProvider(cfg.provider.path);
-  const keyFile = cfg.provider.keyFile ?? process.env[cfg.provider.credentialsEnv];
-  if (!keyFile) {
-    throw new Error(`서비스 계정 키 파일 경로를 설정 provider.keyFile 또는 환경 변수 ${cfg.provider.credentialsEnv}에 지정하세요`);
-  }
-  const { SheetsProvider } = await import("./sheets.ts");
-  return new SheetsProvider(spreadsheetId ?? cfg.provider.spreadsheetId, keyFile);
-}
 
 function oneSource(cfg: Config, key?: string): Source {
   const found = selectSources(cfg, key);
@@ -92,6 +70,7 @@ async function main(): Promise<number> {
       apply: { type: "boolean", default: false },
       source: { type: "string" },
       rev: { type: "string" },
+      port: { type: "string", default: "4317" },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -199,7 +178,7 @@ async function main(): Promise<number> {
           code = 3;
           continue;
         }
-        if (e instanceof SheetChangedError) {
+        if (e instanceof SheetChangedError || e instanceof LocalChangedError) {
           console.error(`${tag}반영 중단, 아무것도 쓰지 않음: ${e.message}. 다시 실행하세요.`);
           code = 3;
           continue;
@@ -263,6 +242,18 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  if (cmd === "serve") {
+    if (rest.length > 0) throw new Error(`serve: 알 수 없는 인자 ${rest.join(" ")} (pnpm dev에는 -- 없이 --config·--port를 붙이세요)`);
+    const port = Number(values.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port ${values.port as string}: 0~65535 정수`);
+    const { createDashboard } = await import("./web/server.ts");
+    const dash = createDashboard(cfg, providerFor);
+    const bound = await dash.listen(port);
+    console.log(`대시보드: http://127.0.0.1:${bound}/  (이 PC에서만 열림, Ctrl+C로 종료)`);
+    console.log("시트는 Preview 버튼을 누를 때만 읽습니다. 같은 폴더에서 CLI sync를 동시에 돌리지 마세요.");
+    return new Promise<number>(() => {});
+  }
+
   if (cmd === "history" || cmd === "restore") {
     const [id] = rest;
     if (!id) {
@@ -307,31 +298,26 @@ ${v}`);
       console.error("restore는 --rev N이 필요합니다 (history로 목록 확인)");
       return 1;
     }
-    if (chosen.kind === "deleted") {
-      console.error(`r${chosen.rev}은 삭제 표시라 되돌릴 내용이 없음: 그 앞 Revision을 고르세요`);
+    const store = new JsonStore(src.dataDir);
+    const history = new HistoryStore(src.dataDir);
+    const exec = executionColumnsOf(cfg);
+    let rp: RestorePlan;
+    try {
+      rp = await planRestore(store, history, tcId, chosen.rev, exec);
+    } catch (e) {
+      console.error((e as Error).message);
       return 1;
     }
-    const store = new JsonStore(src.dataDir);
-    const local = await store.readAll();
-    const unreadable = local.unreadable.find((n) => n === JsonStore.fileName(tcId));
-    if (unreadable) {
-      console.error(`JSON 파일 ${unreadable}을 읽지 못함: 먼저 고치세요`);
-      return 3;
-    }
-    const current = local.records.get(tcId);
-    const next = restoredFields(current, chosen, executionColumnsOf(cfg));
-    const changed = changedFields(current ?? {}, next);
-    console.log(`${tcId}: JSON을 r${chosen.rev}의 정의로 되돌림${current ? "" : " (JSON 없음: 새로 만듦)"}`);
-    if (changed.length === 0) {
+    console.log(`${tcId}: JSON을 r${chosen.rev}의 정의로 되돌림${rp.current ? "" : " (JSON 없음: 새로 만듦)"}`);
+    if (rp.changed.length === 0) {
       console.log("변경 없음: 지금 JSON의 정의가 이미 같음");
       return 0;
     }
-    for (const k of changed) console.log(`[${k}]
-  전: ${JSON.stringify(current?.[k] ?? "")}
-  후: ${JSON.stringify(next[k] ?? "")}`);
+    for (const k of rp.changed) console.log(`[${k}]
+  전: ${JSON.stringify(rp.current?.[k] ?? "")}
+  후: ${JSON.stringify(rp.next[k] ?? "")}`);
     if (!values.apply) return preview();
-    await store.write(tcId, next);
-    const made = await new HistoryStore(src.dataDir).append({ kind: "restore", from: chosen.rev, fields: definitionFields(next, executionColumnsOf(cfg)) }, tcId);
+    const made = await applyRestore(store, history, tcId, rp, exec);
     console.log(`반영 완료: JSON 저장, 이력 ${revLabel(made)}. 시트에는 다음 sync --apply가 반영합니다(시트도 그사이 바뀌었으면 충돌로 보고).`);
     return 0;
   }
