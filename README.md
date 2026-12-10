@@ -31,19 +31,29 @@ Google 없이 해 보기: `examples/config.file.json`은 `examples/sample-sheet.
 Sheets는 동료와 나누는 배포 면이고, TC 관리·JSON 편집·적용 전 확인은 이 대시보드에서 한다.
 
 ```powershell
-pnpm dev --config <설정>                        # = node src/cli.ts serve, 기본 포트 4317 (`--` 없이)
-node src/cli.ts serve --port 4400 --config <설정>
+pnpm dev --config <설정>                        # = node src/cli.ts serve --dev, 기본 포트 4317 (`--` 없이)
+node src/cli.ts serve --port 4400 --config <설정>   # UI 검사기 없이
 ```
 
-- **행**: 탭의 TC를 표로 본다(Preview 후에는 시트 열 순서). 행을 고르면 JSON(저장 형식), 펼친 보기(조각·맥락), 편집(열별 양식 또는 JSON 원문), 이력(Revision·복원)을 본다. 저장·새 TC·삭제는 로컬 JSON만 바꾼다.
+용어: **Suite**는 함께 관리하는 TestCase 묶음이고, 설정의 `sources` 한 줄 = Google Sheets 파일의 시트 탭 한 장과 연결된다(설정 키·`data/sources/<key>/` 폴더 이름은 호환을 위해 그대로). TestCase = 시트 1행 = JSON 1개, 필드 = 열. 왼쪽 사이드바 아래 `?`에 QA 용어(ISTQB 기준)로 정리한 구조 도움말이 있다.
+
+화면 구성: 헤더 오른쪽에 저장(Suite 기록, 준비 중)·불러오기·내보내기. 왼쪽 사이드바(화면 전환·Suite 목록, 아래쪽 `?` 도움말, dev 모드면 맨 아래 UI 검사)는 창 아래까지 이어진다. 가운데 본문 아래에 Footer(왼쪽 상태 메시지, 오른쪽 현재 Suite·시트 탭·TC 수·마지막 적용)가 깔리고, 하단 가운데 도구 위젯(아이콘 버튼: `‹` `›` 이전·다음 Suite)이 Footer 바로 위에 뜬다. 오른쪽 사이드바(고른 TC의 JSON·펼친 보기·편집·이력)는 행을 고를 때만 밀려 나오고 `×`·Esc로 접히며, 접혀 있으면 표가 그만큼 넓어진다.
+
+- **행 추가·삭제**: "새 TC"는 ID 입력 모달. 행을 우클릭하면 메뉴(열기, TC 삭제…)가 뜨고 삭제는 확인 모달을 거친다. 둘 다 로컬 JSON만 바꾸며 시트에는 Preview → 적용으로 나간다(시트 행은 자동 삭제하지 않음).
+- **불러오기**: JSON 파일을 하나 또는 여러 개 고른다. 파일마다 TC 하나(`{schemaVersion?, id, fields}`) 또는 그 배열. 확인 모달에 파일별 추가·수정(바뀌는 필드)·같음·건너뜀(이유)이 나오고, 확인하면 현재 Suite의 로컬 JSON에 쓴다. 수정은 파일 내용으로 TC 전체를 바꾼다. 미리 본 뒤 JSON이 바뀌었으면 쓰지 않는다.
+- **내보내기**: 모달에서 "현재 시트에 반영"(Preview를 만들어 보여 주고, 시트 쓰기는 Preview의 '적용'에서) 또는 "ZIP 파일로 JSON 다운로드"(현재 Suite의 TC를 저장 형식 그대로 `<suite>/<ID>.json`으로 묶음, 불러오기로 되가져올 수 있음). 글꼴은 저장소에 포함한 Pretendard(`src/web/static/fonts/`, SIL OFL 1.1, 라이선스 동봉)이며 외부 요청이 없다.
+
+- **행**: 탭의 TC를 표로 본다(Preview 후에는 시트 열 순서). 행을 고르면 오른쪽 사이드바에 JSON(저장 형식), 펼친 보기(조각·맥락), 편집(열별 양식 또는 JSON 원문), 이력(Revision·복원)을 본다. 저장·새 TC·삭제는 로컬 JSON만 바꾼다.
 - **Preview**: "시트 읽고 Preview"를 누를 때만 시트를 읽는다. 적용 후 시트 모습을 그리고, 시트에 쓰게 될 칸을 칠한다(마우스를 올리면 지금 값). 들어온 변경(시트→JSON), 충돌, 보류, 주의를 함께 보여 준다. "적용"은 `sync --apply`와 같다.
-- **시트·탭**: 등록된 source, TC 수, 마지막 적용 시각, Preview로 읽은 헤더 상태.
+- **Suite·시트**: 등록된 Suite(source), TC 수, 마지막 적용 시각, Preview로 읽은 헤더 상태.
   - **탭·헤더 준비**: "시트 읽고 미리 보기" → "시트에 반영". CLI `init --apply`와 같다(모든 source + 조각 탭). 미리 본 뒤 시트의 탭·헤더가 바뀌었으면 쓰지 않고 다시 미리 보게 한다.
-  - **탭 등록·해제**: 설정 파일의 `sources`에 한 줄을 더하거나 뺀다(`serve --config`로 시작했을 때만, 설정이 `sources` 형식일 때만). 해제는 설정에서만 빼며 시트와 `data/sources/<key>/`의 JSON·이력은 지우지 않는다. 마지막 탭은 해제할 수 없다. 단일 `sheet` 설정은 데이터 위치가 바뀌므로 직접 옮긴다(아래 "여러 시트").
+  - **Suite 등록·해제**: 설정 파일의 `sources`에 한 줄을 더하거나 뺀다(`serve --config`로 시작했을 때만, 설정이 `sources` 형식일 때만). 해제는 설정에서만 빼며 시트와 `data/sources/<key>/`의 JSON·이력은 지우지 않는다. 마지막 탭은 해제할 수 없다. 단일 `sheet` 설정은 데이터 위치가 바뀌므로 직접 옮긴다(아래 "여러 시트").
 - Preview 이후 JSON 파일이나 동기화 기준이 바뀌면(대시보드나 다른 편집기, CLI) 그 Preview는 적용되지 않는다. 다시 Preview한다. CLI `sync --apply`에도 같은 검사가 걸린다.
+- **UI 검사(dev 전용)**: `pnpm dev`(`serve --dev`)일 때만 서버가 `inspector.js`를 내주고 왼쪽 사이드바 맨 아래에 "UI 검사" 버튼이 생긴다. 켜면(Ctrl+Alt+I) 가리킨 UI가 강조되고 이름·ID가 보이며, 클릭하면 ID가 클립보드에 복사된다(반복 항목은 `ID @TC-ID`처럼 instance 포함). 켜 있는 동안 대시보드의 클릭·입력·키는 실행되지 않고 도움말도 열리지 않는다. Esc로 끈다. 등록 ID는 `data-ui-id`(반복 항목은 `data-ui-instance`)와 `src/web/static/inspector.js`의 `UI_NAMES` 표로 관리한다(지금: 화면 구역, 화면 전환 버튼, Suite 항목, 행 화면·Preview 컨트롤, 상세 탭, 도움말, 도구 버튼). 표에 없는 버튼·입력칸·표 머리글·칸·목록 항목 등도 보라색 점선으로 잡히며 ID는 `<구역 ID>/<요소>`(예: `rows.table/td[중분류] @signup-001`)로 만들어진다. 고정 ID가 필요해지면 표와 마커를 함께 추가한다.
+- **도구 위젯에 버튼 추가**: `app.js`의 `TOOLS`에 `{ id, label, icon, run, enabled? }`를 더하고 아이콘 경로는 `ICONS`에 둔다. 버튼에는 `data-ui-id="tools.<id>"`가 자동으로 붙으므로 `UI_NAMES`에도 추가한다.
 - 127.0.0.1에서만 열린다. API는 실행할 때마다 새로 만드는 토큰과 로컬 Host만 받으므로 다른 웹 페이지가 대신 호출할 수 없다. 같은 폴더에서 CLI sync와 동시에 쓰지 않는다.
 
-## 여러 시트 (sources)
+## 여러 시트 (sources = Suite)
 
 탭 하나면 설정에 `"sheet": "TC"`만 둔다(JSON은 `data/tcs/`). 여러 탭·여러 스프레드시트 파일은 `sheet` 대신 `sources`에 등록한다.
 

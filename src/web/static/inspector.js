@@ -1,0 +1,245 @@
+// Dev-only UI inspector. Served and loaded only by `serve --dev` (pnpm dev).
+// Point at the dashboard to see a UI's name and ID; click to copy the ID to the clipboard.
+// While on, clicks/inputs/keys on the dashboard are blocked so nothing runs by accident.
+//
+// Registered UI: data-ui-id="<id>" on the element (data-ui-instance for repeated items such as one
+// per Suite or TC) plus an entry here. Any other meaningful element inside a registered area is still
+// picked, with a derived ID "<area id>/<element>" marked 미등록; register it when it needs a fixed ID.
+const UI_NAMES = {
+  "app.header": ["상단 헤더", "index.html"],
+  "header.actions": ["헤더 동작 버튼 묶음", "index.html"],
+  "header.save": ["저장 버튼(Suite 기록, 준비 중)", "index.html"],
+  "header.import": ["불러오기 버튼", "index.html · app.js#importFiles"],
+  "header.export": ["내보내기 버튼", "index.html · app.js#exportModal"],
+  "footer": ["푸터", "index.html"],
+  "footer.status": ["상태 메시지", "app.js#say"],
+  "footer.info": ["현재 Suite 정보", "app.js#renderFooter"],
+  "rows.menu": ["행 우클릭 메뉴", "app.js#openRowMenu"],
+  "detail.close": ["상세 닫기 버튼", "app.js#renderDetail"],
+  "modal.delete": ["TC 삭제 확인 모달", "app.js#confirmDelete"],
+  "modal.new-tc": ["새 TC 모달", "app.js#newTcModal"],
+  "modal.import": ["JSON 불러오기 확인 모달", "app.js#importFiles"],
+  "modal.export": ["내보내기 모달", "app.js#exportModal"],
+  "modal.export.sheet": ["현재 시트에 반영 선택", "app.js#exportModal"],
+  "modal.export.zip": ["ZIP 다운로드 선택", "app.js#downloadZip"],
+  "sidebar.left": ["좌측 사이드바", "index.html"],
+  "sidebar.views": ["화면 전환", "index.html · app.js#showView"],
+  "sidebar.views.rows": ["행 화면 버튼", "index.html"],
+  "sidebar.views.preview": ["Preview 화면 버튼", "index.html"],
+  "sidebar.views.sources": ["Suite·시트 화면 버튼", "index.html"],
+  "sidebar.sources": ["Suite 목록", "app.js#renderSourceList"],
+  "sidebar.sources.item": ["Suite 항목", "app.js#renderSourceList"],
+  "view.rows": ["행 화면", "index.html · app.js#renderRows"],
+  "rows.filter": ["행 검색 입력칸", "index.html · app.js#renderRows"],
+  "rows.new": ["새 TC 버튼", "index.html · app.js(new-tc)"],
+  "rows.count": ["행 개수 표시", "app.js#renderRows"],
+  "rows.table": ["TC 표", "app.js#renderRows"],
+  "rows.issues": ["행 주의 목록", "app.js#renderRows"],
+  "view.preview": ["Preview 화면", "index.html · app.js#renderPreview"],
+  "preview.run": ["시트 읽고 Preview 버튼", "index.html · app.js(run-preview)"],
+  "preview.apply": ["적용 버튼", "index.html · app.js(apply)"],
+  "preview.result": ["Preview 결과", "app.js#renderPreview"],
+  "view.sources": ["Suite·시트 화면", "app.js#renderSources"],
+  "sidebar.right": ["우측 사이드바(TC 상세)", "index.html · app.js#renderDetail"],
+  "detail.tab.json": ["상세 JSON 탭", "app.js#renderDetail"],
+  "detail.tab.view": ["상세 펼친 보기 탭", "app.js#renderDetail"],
+  "detail.tab.edit": ["상세 편집 탭", "app.js#renderDetail"],
+  "detail.tab.history": ["상세 이력 탭", "app.js#renderDetail"],
+  "sidebar.help": ["도움말 버튼(?)", "help.js#mountHelp"],
+  "sidebar.help.panel": ["구조 도움말 창", "help.js#HELP"],
+  "tools": ["도구 위젯", "app.js#TOOLS"],
+  "tools.source-prev": ["이전 Suite 이동 도구", "app.js#TOOLS"],
+  "tools.source-next": ["다음 Suite 이동 도구", "app.js#TOOLS"],
+};
+
+const BLOCKED = ["click", "dblclick", "input", "change", "submit", "contextmenu", "copy", "cut", "paste"];
+// Elements worth pointing at on their own even without a registered ID.
+const PICKABLE = "button, a, input, select, textarea, label, th, td, li, h3, summary, .card, .banner, .chip, .badge";
+const inside = (el) => el instanceof Element && el.closest("[data-dev-inspector]");
+
+let enabled = false;
+let hovered = null;
+let notice = "";
+
+const slot = document.getElementById("inspector-slot");
+const toggle = document.createElement("button");
+toggle.type = "button";
+toggle.className = "insp-toggle";
+toggle.dataset.devInspector = "toggle";
+toggle.setAttribute("aria-pressed", "false");
+toggle.title = "UI 검사 (Ctrl+Alt+I) · DEV";
+slot.append(toggle);
+
+const highlight = document.createElement("div");
+highlight.className = "insp-highlight";
+highlight.dataset.devInspector = "highlight";
+const tag = document.createElement("span");
+highlight.append(tag);
+
+const panel = document.createElement("section");
+panel.className = "insp-panel";
+panel.dataset.devInspector = "panel";
+panel.setAttribute("aria-label", "개발용 UI 검사");
+
+function el(tagName, attrs = {}, text) {
+  const e = document.createElement(tagName);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+const KIND = { button: "버튼", a: "링크", input: "입력칸", select: "선택 목록", textarea: "입력칸", label: "입력 항목", th: "열 머리글", td: "칸", li: "목록 항목", h3: "제목", summary: "펼치기" };
+
+function shortText(e) {
+  const raw = e.getAttribute("aria-label") || e.textContent?.trim() || e.getAttribute("placeholder") || e.getAttribute("title") || "";
+  const s = raw.replace(/\s+/g, " ").trim();
+  return s.length > 20 ? s.slice(0, 20) + "…" : s;
+}
+
+// Derived ID segment for an unregistered element: its DOM id, else tag + short text, else tag + position.
+function segment(e, area) {
+  const t = e.tagName.toLowerCase();
+  if (e.id) return `${t}#${e.id}`;
+  if (t === "td") {
+    // Name a table cell by its column header; the row is given by data-ui-instance (TC ID) when present.
+    const head = e.closest("table")?.querySelector("thead tr")?.children[e.cellIndex];
+    if (head) return `td[${shortText(head)}]`;
+  }
+  const text = shortText(e);
+  if (text && ["button", "a", "th", "label", "h3", "summary"].includes(t)) return `${t}[${text}]`;
+  const parts = [];
+  for (let cur = e; cur && cur !== area && parts.length < 3; cur = cur.parentElement) {
+    const same = cur.parentElement ? [...cur.parentElement.children].filter((c) => c.tagName === cur.tagName) : [];
+    parts.unshift(same.length > 1 ? `${cur.tagName.toLowerCase()}:${same.indexOf(cur) + 1}` : cur.tagName.toLowerCase());
+  }
+  return parts.join(">");
+}
+
+function identify(target) {
+  if (!(target instanceof Element) || inside(target)) return null;
+  const area = target.closest("[data-ui-id]");
+  if (!area) return null;
+  const instance = target.closest("[data-ui-instance]")?.getAttribute("data-ui-instance") ?? null;
+  const pick = target.closest(PICKABLE);
+  if (pick && pick !== area && area.contains(pick) && !pick.hasAttribute("data-ui-id")) {
+    const kind = KIND[pick.tagName.toLowerCase()] ?? "영역";
+    const text = shortText(pick);
+    return { element: pick, id: `${area.getAttribute("data-ui-id")}/${segment(pick, area)}`, name: `${kind}${text ? ` '${text}'` : ""}`, registered: false, instance };
+  }
+  const id = area.getAttribute("data-ui-id");
+  const known = UI_NAMES[id];
+  return { element: area, id, name: known?.[0] ?? "(이름 표에 없음)", registered: Boolean(known), instance };
+}
+
+const copyText = (t) => (t.instance ? `${t.id} @${t.instance}` : t.id);
+
+function render() {
+  toggle.textContent = `UI 검사 ${enabled ? "ON" : "OFF"}`;
+  toggle.setAttribute("aria-pressed", String(enabled));
+  toggle.classList.toggle("on", enabled);
+  document.body.toggleAttribute("data-inspecting", enabled); // other widgets (help) stay quiet while inspecting
+  if (!enabled) {
+    highlight.remove();
+    panel.remove();
+    return;
+  }
+  const active = hovered;
+  if (active && active.element.isConnected) {
+    const r = active.element.getBoundingClientRect();
+    Object.assign(highlight.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.width}px`, height: `${r.height}px` });
+    tag.textContent = active.registered ? active.name : `미등록 · ${active.name}`;
+    highlight.classList.toggle("unregistered", !active.registered);
+    document.body.append(highlight);
+  } else highlight.remove();
+
+  const close = el("button", { type: "button", "aria-label": "UI 검사 닫기" }, "×");
+  close.addEventListener("click", off);
+  const header = el("header", {});
+  header.append(el("strong", {}, "UI Inspector · DEV"), close);
+  const kids = [header];
+  if (active) {
+    const r = active.element.getBoundingClientRect();
+    kids.push(
+      el("h2", {}, active.name),
+      el("code", {}, copyText(active)),
+      el("small", {}, `${active.registered ? "등록된 ID" : "미등록: 구역 ID/요소 (inspector.js 표에 추가하면 고정)"} · ${active.element.tagName.toLowerCase()} · ${Math.round(r.width)} × ${Math.round(r.height)} px`),
+    );
+  } else kids.push(el("p", {}, "UI를 가리키세요."));
+  kids.push(el("p", { role: "status", class: "insp-hint" }, notice || "클릭하면 ID 복사 · 실제 기능은 실행되지 않음 · Ctrl+Alt+I 전환 · Esc 닫기"));
+  panel.replaceChildren(...kids);
+  if (!panel.isConnected) document.body.append(panel);
+}
+
+async function copy(target) {
+  const text = copyText(target);
+  try {
+    await navigator.clipboard.writeText(text);
+    notice = `복사함: ${text}`;
+  } catch {
+    notice = `자동 복사가 막힘. 직접 복사: ${text}`;
+  }
+  render();
+}
+
+function on() {
+  enabled = true;
+  hovered = null;
+  notice = "";
+  render();
+}
+function off() {
+  enabled = false;
+  hovered = null;
+  notice = "";
+  render();
+}
+
+toggle.addEventListener("click", () => (enabled ? off() : on()));
+
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.altKey && e.code === "KeyI") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    enabled ? off() : on();
+  } else if (enabled && e.key === "Escape") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    off();
+  } else if (enabled && !inside(e.target)) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
+
+window.addEventListener("pointermove", (e) => {
+  if (!enabled) return;
+  const next = identify(e.target);
+  if (next?.element !== hovered?.element || next?.instance !== hovered?.instance) {
+    hovered = next;
+    notice = "";
+    render();
+  }
+}, true);
+
+window.addEventListener("pointerdown", (e) => {
+  if (!enabled || inside(e.target)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const target = identify(e.target);
+  hovered = target;
+  if (target) copy(target);
+  else render();
+}, true);
+
+for (const type of BLOCKED) {
+  window.addEventListener(type, (e) => {
+    if (enabled && !inside(e.target)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+}
+
+for (const type of ["scroll", "resize"]) window.addEventListener(type, () => enabled && render(), true);
+
+render();

@@ -1,0 +1,28 @@
+/* Dev-only UI inspector (served with serve --dev). */
+.sidebar .insp-toggle { position: relative; z-index: 1002; width: 100%; text-align: left; font-size: 12.5px; color: var(--muted); border: 1px dashed var(--line); background: var(--panel); }
+.sidebar .insp-toggle.on { color: #b4237a; border-color: #b4237a; background: #fdeef6; font-weight: 600; }
+
+.insp-highlight {
+  position: fixed; z-index: 1000; pointer-events: none;
+  outline: 2px solid #d6338a; outline-offset: -1px; background: rgba(214, 51, 138, .07);
+}
+.insp-highlight.unregistered { outline-style: dashed; outline-color: #7a5af8; background: rgba(122, 90, 248, .07); }
+.insp-highlight.unregistered span { background: #7a5af8; }
+.insp-highlight span {
+  position: absolute; left: -2px; top: -20px; padding: 1px 6px; border-radius: 4px 4px 4px 0;
+  background: #d6338a; color: #fff; font-size: 12px; white-space: nowrap;
+}
+
+.insp-panel {
+  position: fixed; z-index: 1001; left: 212px; bottom: 40px; width: 300px;
+  display: grid; gap: 6px; padding: 10px 12px; background: var(--panel);
+  border: 1px solid #d6338a; border-radius: 8px; box-shadow: 0 6px 20px rgba(20, 30, 50, .18); font-size: 13px;
+}
+.insp-panel header { display: flex; align-items: center; justify-content: space-between; }
+.insp-panel header button { padding: 0 8px; }
+.insp-panel h2 { margin: 2px 0 0; font-size: 15px; }
+.insp-panel code { font: 12.5px ui-monospace, Consolas, monospace; color: #b4237a; }
+.insp-panel small { color: var(--muted); }
+.insp-panel p { margin: 0; }
+.insp-panel textarea { font-size: 12px; }
+.insp-hint { color: var(--muted); font-size: 12px; }

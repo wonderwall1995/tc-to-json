@@ -27,7 +27,7 @@ const USAGE = `사용법: node src/cli.ts <명령> [--config tc-to-json.config.j
   refs <컬럼|테이블|노트>   역조회: table.column·table·CED 키(또는 제품/키)에 걸린 TC(직접·노트 경유)
   show <ID>                TC 하나를 조각(@참조)을 펼쳐 보여 줌 (여러 source에 같은 ID면 <key>/<ID>)
   history <ID> [--rev N]   TC Revision 목록(바뀐 정의 필드), --rev로 한 Revision의 내용
-  serve [--port 4317]      로컬 대시보드(127.0.0.1): 행·JSON 보기, JSON 편집, Preview, 적용, 이력·restore, 탭 등록·해제, 탭·헤더 준비
+  serve [--port 4317] [--dev]  로컬 대시보드(--dev: UI 검사기 포함)(127.0.0.1): 행·JSON 보기, JSON 편집, Preview, 적용, 이력·restore, 탭 등록·해제, 탭·헤더 준비
   restore <ID> --rev N [--apply]  JSON의 정의 필드를 Revision N으로 되돌림(실행 값 열은 유지). 시트는 다음 sync가 반영
 
   --source <key>           sources 중 하나만 대상으로(set-header·rename-column은 source가 여럿이면 필수)`;
@@ -85,6 +85,7 @@ async function main(): Promise<number> {
       source: { type: "string" },
       rev: { type: "string" },
       port: { type: "string", default: "4317" },
+      dev: { type: "boolean", default: false },
       "allow-deletes": { type: "string" },
       "allow-clears": { type: "string" },
     },
@@ -313,10 +314,11 @@ async function main(): Promise<number> {
     const port = Number(values.port);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port ${values.port as string}: 0~65535 정수`);
     const { createDashboard } = await import("./web/server.ts");
-    const dash = createDashboard(cfg, providerFor, { configPath: values.config as string });
+    const dash = createDashboard(cfg, providerFor, { configPath: values.config as string, dev: values.dev as boolean });
     const bound = await dash.listen(port);
     console.log(`대시보드: http://127.0.0.1:${bound}/  (이 PC에서만 열림, Ctrl+C로 종료)`);
     console.log("시트는 Preview 버튼을 누를 때만 읽습니다. 같은 폴더에서 CLI sync를 동시에 돌리지 마세요.");
+    if (values.dev) console.log("dev 모드: 왼쪽 사이드바 아래 UI 검사(Ctrl+Alt+I)를 쓸 수 있습니다.");
     return new Promise<number>(() => {});
   }
 

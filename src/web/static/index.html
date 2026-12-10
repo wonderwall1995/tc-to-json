@@ -7,47 +7,81 @@
   <title>tc-to-json 작업대</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
+  <!--TC2J_DEV-->
 </head>
 <body>
-  <header class="top">
-    <div class="brand">tc-to-json <span>작업대</span></div>
-    <label class="source">탭 <select id="source"></select></label>
-    <nav id="views">
-      <button data-view="rows" class="on">행</button>
-      <button data-view="preview">Preview</button>
-      <button data-view="sources">시트·탭</button>
-    </nav>
-    <div id="status" class="status" role="status"></div>
-  </header>
-
-  <main>
-    <section id="view-rows" class="view on">
-      <div class="rows-pane">
-        <div class="toolbar">
-          <input id="filter" type="search" placeholder="ID·내용 검색">
-          <button id="new-tc">새 TC</button>
-          <span id="row-count" class="muted"></span>
-        </div>
-        <div class="table-wrap"><table id="rows" class="grid"></table></div>
-        <ul id="row-issues" class="issues"></ul>
+  <!-- Grid: header on top; left sidebar runs to the bottom; footer sits under the center and the
+       right sidebar; the tool widget floats at the bottom of the center, just above the footer. -->
+  <div class="app" id="app">
+    <header class="top" data-ui-id="app.header">
+      <div class="brand">tc-to-json <span>작업대</span></div>
+      <div class="header-actions" data-ui-id="header.actions">
+        <button id="save" type="button" data-ui-id="header.save" disabled title="Suite 기록·저장: 저장 방식(SQLite) 설계 후 연결">저장</button>
+        <button id="import" type="button" data-ui-id="header.import" title="JSON 파일을 하나 또는 여러 개 골라 현재 Suite로 가져오기">불러오기</button>
+        <button id="export" type="button" data-ui-id="header.export" title="시트에 반영하거나 JSON을 ZIP으로 내려받기">내보내기</button>
+        <input id="import-file" type="file" accept=".json,application/json" multiple hidden>
       </div>
-      <aside id="detail" class="detail">
-        <p class="muted">행을 고르면 JSON·편집·이력이 여기에 나옵니다.</p>
-      </aside>
-    </section>
+    </header>
 
-    <section id="view-preview" class="view">
-      <div class="toolbar">
-        <button id="run-preview" class="primary">시트 읽고 Preview</button>
-        <button id="apply" class="danger" disabled>적용</button>
-        <span id="preview-note" class="muted">시트는 이 버튼을 누를 때만 읽습니다. 적용 전까지 아무것도 쓰지 않습니다.</span>
+    <aside id="sidebar" class="sidebar" aria-label="탐색" data-ui-id="sidebar.left">
+      <div class="side-group" data-ui-id="sidebar.views">
+        <div class="side-title">화면</div>
+        <nav id="views">
+          <button data-view="rows" class="on" data-ui-id="sidebar.views.rows">행</button>
+          <button data-view="preview" data-ui-id="sidebar.views.preview">Preview</button>
+          <button data-view="sources" data-ui-id="sidebar.views.sources">Suite·시트</button>
+        </nav>
       </div>
-      <div id="preview"></div>
-    </section>
+      <div class="side-group" data-ui-id="sidebar.sources">
+        <div class="side-title">Suite</div>
+        <ul id="source-list" class="source-list"></ul>
+      </div>
+      <div class="side-bottom">
+        <div id="help-slot"></div>
+        <div id="inspector-slot"></div>
+      </div>
+    </aside>
 
-    <section id="view-sources" class="view">
-      <div id="sources"></div>
-    </section>
-  </main>
+    <div class="center">
+      <main id="main">
+        <section id="view-rows" class="view on" data-ui-id="view.rows">
+          <div class="toolbar">
+            <input id="filter" type="search" placeholder="ID·내용 검색" data-ui-id="rows.filter">
+            <button id="new-tc" data-ui-id="rows.new">새 TC</button>
+            <span id="row-count" class="muted" data-ui-id="rows.count"></span>
+            <span class="muted hint">행을 우클릭하면 삭제할 수 있습니다.</span>
+          </div>
+          <div class="table-wrap" data-ui-id="rows.table"><table id="rows" class="grid"></table></div>
+          <ul id="row-issues" class="issues" data-ui-id="rows.issues"></ul>
+        </section>
+
+        <section id="view-preview" class="view" data-ui-id="view.preview">
+          <div class="toolbar">
+            <button id="run-preview" class="primary" data-ui-id="preview.run">시트 읽고 Preview</button>
+            <button id="apply" class="danger" disabled data-ui-id="preview.apply">적용</button>
+            <span id="preview-note" class="muted">시트는 이 버튼을 누를 때만 읽습니다. 적용 전까지 아무것도 쓰지 않습니다.</span>
+          </div>
+          <div id="preview" data-ui-id="preview.result"></div>
+        </section>
+
+        <section id="view-sources" class="view" data-ui-id="view.sources">
+          <div id="sources"></div>
+        </section>
+      </main>
+      <div id="tool-widget" class="tool-widget" role="toolbar" aria-label="도구" data-ui-id="tools"></div>
+    </div>
+
+    <aside id="detail-wrap" class="detail-sidebar" aria-label="TC 상세" data-ui-id="sidebar.right">
+      <div id="detail" class="detail-inner"></div>
+    </aside>
+
+    <footer class="footer" data-ui-id="footer">
+      <div id="status" class="status" role="status" data-ui-id="footer.status"></div>
+      <div id="footer-info" class="footer-info" data-ui-id="footer.info"></div>
+    </footer>
+  </div>
+
+  <div id="menu-root"></div>
+  <div id="modal-root"></div>
 </body>
 </html>

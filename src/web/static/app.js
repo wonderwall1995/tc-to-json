@@ -1,4 +1,6 @@
 // tc-to-json local workbench. Plain ES module, no build. All sheet/JSON text goes in via textContent.
+import { mountHelp } from "/help.js";
+
 const TOKEN = document.querySelector('meta[name="tc2j-token"]').content;
 
 const S = {
@@ -83,9 +85,77 @@ function showView(name) {
 
 async function loadState() {
   S.state = await api("GET", "/state");
-  const sel = $("source");
-  fill(sel, ...S.state.sources.map((s) => h("option", { value: s.index }, `${s.label} (${s.sheet})`)));
-  sel.value = String(S.source);
+  renderSourceList();
+  renderTools();
+  renderFooter();
+}
+
+// ---------- tool widget (bottom center) ----------
+// Icon-only buttons. Add a tool by adding an entry: id (UI ID suffix), label (tooltip + aria-label),
+// icon (SVG path data, 24x24 stroke), run, and optional enabled(). "sep" inserts a divider.
+const ICONS = {
+  chevronLeft: ["M15 18l-6-6 6-6"],
+  chevronRight: ["M9 18l6-6-6-6"],
+};
+const TOOLS = [
+  {
+    id: "source-prev",
+    label: () => `이전 Suite${S.source > 0 ? `: ${S.state.sources[S.source - 1].label}` : " 없음"}`,
+    icon: "chevronLeft",
+    enabled: () => S.source > 0,
+    run: () => switchSource(S.source - 1),
+  },
+  {
+    id: "source-next",
+    label: () => `다음 Suite${S.source < S.state.sources.length - 1 ? `: ${S.state.sources[S.source + 1].label}` : " 없음"}`,
+    icon: "chevronRight",
+    enabled: () => S.source < S.state.sources.length - 1,
+    run: () => switchSource(S.source + 1),
+  },
+];
+
+function svgIcon(name) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ICONS[name]) {
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+function renderTools() {
+  if (!S.state) return;
+  fill($("tool-widget"), ...TOOLS.map((t) => {
+    if (t === "sep") return h("span", { class: "sep", "aria-hidden": "true" });
+    const label = typeof t.label === "function" ? t.label() : t.label;
+    return h("button", {
+      type: "button",
+      title: label,
+      "aria-label": label,
+      "data-ui-id": `tools.${t.id}`,
+      disabled: t.enabled ? !t.enabled() : false,
+      onclick: () => t.run(),
+    }, svgIcon(t.icon));
+  }));
+}
+
+// Sidebar tab list: one button per registered source, the current one highlighted.
+function renderSourceList() {
+  fill($("source-list"), ...S.state.sources.map((s) =>
+    h("li", { "data-ui-instance": s.key || s.sheet }, h("button", {
+      class: s.index === S.source ? "on" : "",
+      "data-ui-id": "sidebar.sources.item",
+      title: `Suite ${s.label} · 시트 탭 "${s.sheet}"`,
+      onclick: () => { if (s.index !== S.source) switchSource(s.index); },
+    },
+      h("span", { class: "src-name" }, s.label),
+      h("span", { class: "src-count" }, `${s.tcCount}`),
+      s.sheet !== s.label ? h("span", { class: "src-sheet" }, s.sheet) : null,
+    ))));
 }
 
 async function loadTcs() {
@@ -95,6 +165,7 @@ async function loadTcs() {
   if (S.selected && !S.tcs.some((t) => t.id === S.selected)) S.selected = null;
   renderRows();
   renderDetail();
+  renderFooter();
 }
 
 // ---------- rows ----------
@@ -112,7 +183,7 @@ function renderRows() {
       tcs.map((tc) =>
         h(
           "tr",
-          { class: tc.id === S.selected ? "sel" : "", onclick: () => select(tc.id) },
+          { class: tc.id === S.selected ? "sel" : "", "data-ui-instance": tc.id, onclick: () => select(tc.id), oncontextmenu: (e) => openRowMenu(e, tc.id) },
           h("td", { class: "muted" }, tc.revision ? `r${tc.revision.rev}` : "-"),
           cols.map((c) => h("td", { title: tc.fields[c] ?? "" }, tc.fields[c] ?? "")),
         ),
@@ -120,6 +191,12 @@ function renderRows() {
     ),
   );
   fill($("row-issues"), ...S.issues.map((i) => h("li", {}, i)));
+}
+
+function deselect() {
+  S.selected = null;
+  renderRows();
+  renderDetail();
 }
 
 function select(id, tab) {
@@ -132,11 +209,12 @@ function select(id, tab) {
 // ---------- detail ----------
 function renderDetail() {
   const box = $("detail");
+  if (S.selected) box.setAttribute("data-ui-instance", S.selected);
+  else box.removeAttribute("data-ui-instance");
   const tc = S.tcs.find((t) => t.id === S.selected);
-  if (!tc) {
-    fill(box, h("p", { class: "muted" }, "행을 고르면 JSON·편집·이력이 여기에 나옵니다."));
-    return;
-  }
+  // The right sidebar exists only while a TC is picked; the old content stays during the slide-out.
+  $("app").classList.toggle("detail-open", Boolean(tc));
+  if (!tc) return;
   const tabs = [
     ["json", "JSON"],
     ["view", "펼친 보기"],
@@ -145,8 +223,9 @@ function renderDetail() {
   ];
   const body = h("div", { class: "detail-body" });
   fill(box,
-    h("div", { class: "detail-head" }, h("strong", {}, tc.id), h("span", { class: "muted" }, ` data/…/tcs/${tc.file}`), tc.revision ? h("span", { class: "badge" }, `r${tc.revision.rev}`) : h("span", { class: "badge dim" }, "이력 없음")),
-    h("div", { class: "tabs" }, tabs.map(([k, label]) => h("button", { class: S.tab === k ? "on" : "", onclick: () => { S.tab = k; renderDetail(); } }, label))),
+    h("div", { class: "detail-head" }, h("strong", {}, tc.id), h("span", { class: "muted" }, ` data/…/tcs/${tc.file}`), tc.revision ? h("span", { class: "badge" }, `r${tc.revision.rev}`) : h("span", { class: "badge dim" }, "이력 없음"),
+      h("button", { type: "button", class: "detail-close", title: "닫기 (Esc)", "aria-label": "상세 닫기", "data-ui-id": "detail.close", onclick: deselect }, "×")),
+    h("div", { class: "tabs" }, tabs.map(([k, label]) => h("button", { class: S.tab === k ? "on" : "", "data-ui-id": `detail.tab.${k}`, onclick: () => { S.tab = k; renderDetail(); } }, label))),
     body,
   );
   if (S.tab === "json") body.append(h("pre", { class: "code" }, JSON.stringify({ schemaVersion: 1, id: tc.id, fields: tc.fields }, null, 2)));
@@ -202,15 +281,7 @@ function renderEditor(body, tc) {
     markStale();
     await loadTcs();
   }) }, "JSON에 저장");
-  const del = h("button", { type: "button", class: "danger", onclick: () => {
-    if (!confirm(`${tc.id}의 JSON 파일을 지울까요? 시트 행은 지우지 않습니다.`)) return;
-    guard(`${tc.id} 삭제`, async () => {
-      await api("DELETE", `${src()}/tcs/${enc(tc.id)}`);
-      S.selected = null;
-      markStale();
-      await loadTcs();
-    });
-  } }, "JSON 삭제");
+  const del = h("button", { type: "button", class: "danger", onclick: () => confirmDelete(tc.id) }, "JSON 삭제");
   body.append(
     h("p", { class: "muted" }, "저장은 로컬 JSON만 바꿉니다. 시트에는 Preview → 적용으로 나갑니다."),
     h("div", { class: "toolbar" }, save, toggle, del),
@@ -392,13 +463,13 @@ function renderSources() {
     ...st.sources.map((s) => {
       const p = S.preview.get(s.index);
       return h("div", { class: "card" },
-        h("div", { class: "card-head" }, h("strong", {}, s.label), h("span", { class: "muted" }, ` 탭 "${s.sheet}"${s.spreadsheetId ? ` · 파일 ${s.spreadsheetId}` : " · 기본 파일"}`)),
+        h("div", { class: "card-head" }, h("strong", {}, s.label), h("span", { class: "muted" }, ` 시트 탭 "${s.sheet}"${s.spreadsheetId ? ` · 파일 ${s.spreadsheetId}` : " · 기본 파일"}`)),
         h("div", {}, `JSON TC ${s.tcCount}개 · 마지막 적용 ${s.syncedAt ? new Date(s.syncedAt).toLocaleString() : "없음"}`),
         p
           ? h("div", {}, "헤더: ",
               p.header.missing.length ? h("span", { class: "warn" }, `설정에 있으나 시트에 없는 열 ${p.header.missing.join(", ")} (아래 '탭·헤더 준비'로 추가)`) : h("span", { class: "ok" }, "설정 열 모두 있음"),
               p.header.unknown.length ? h("span", { class: "muted" }, ` · 설정에 없는 시트 열 ${p.header.unknown.join(", ")}`) : null)
-          : h("div", { class: "muted" }, "헤더 상태는 이 탭을 Preview하거나 '탭·헤더 준비'를 미리 보면 보입니다."),
+          : h("div", { class: "muted" }, "헤더 상태는 이 Suite를 Preview하거나 '탭·헤더 준비'를 미리 보면 보입니다."),
         s.issues.length ? h("ul", { class: "issues" }, s.issues.map((i) => h("li", {}, i))) : null,
         h("div", { class: "toolbar" },
           h("button", { onclick: () => { switchSource(s.index); showView("rows"); } }, "행 보기"),
@@ -411,7 +482,7 @@ function renderSources() {
     h("p", { class: "muted" }, `없는 탭을 만들고, 빈 헤더를 채우고, 설정 columns 중 빠진 열을 끝에 붙입니다${st.fragmentSheet ? ` (조각 탭 "${st.fragmentSheet}" 포함)` : ""}. 기존 열 이름·순서·데이터 행은 건드리지 않습니다.`),
     h("div", { class: "toolbar" }, h("button", { class: "primary", onclick: () => initPreview(initBox) }, "시트 읽고 미리 보기")),
     initBox,
-    h("h3", {}, "탭 등록"),
+    h("h3", {}, "Suite 등록 (시트 탭 연결)"),
     addSourceForm(),
   );
 }
@@ -435,7 +506,7 @@ async function initPreview(box) {
           await api("POST", "/init", { apply: true, planId: r.planId });
           S.preview.clear();
           S.stale.clear();
-          fill(box, h("div", { class: "banner ok" }, "반영했습니다. 각 탭을 다시 Preview하세요."));
+          fill(box, h("div", { class: "banner ok" }, "반영했습니다. 각 Suite를 다시 Preview하세요."));
         });
       } }, "시트에 반영")),
     );
@@ -446,14 +517,14 @@ function addSourceForm() {
   const st = S.state;
   if (!st.configEditable) return h("p", { class: "muted" }, "설정 파일 경로 없이 시작되어 등록할 수 없습니다(CLI serve로 시작하세요).");
   if (st.sources.length === 1 && st.sources[0].key === "") {
-    return h("p", { class: "muted" }, '설정이 단일 "sheet" 형식입니다. 탭을 여럿 두려면 설정을 "sources"로 바꾸고 기존 data 폴더를 옮겨야 합니다(README "여러 시트").');
+    return h("p", { class: "muted" }, '설정이 단일 "sheet" 형식입니다. Suite를 여럿 두려면 설정을 "sources"로 바꾸고 기존 data 폴더를 옮겨야 합니다(README "여러 시트").');
   }
   const key = h("input", { placeholder: "key (폴더 이름: 글자·숫자·_·-)" });
-  const sheet = h("input", { placeholder: "탭 이름" });
+  const sheet = h("input", { placeholder: "시트 탭 이름" });
   const file = h("input", { placeholder: "스프레드시트 ID (비우면 기본 파일)" });
   const form = h("form", { class: "toolbar", onsubmit: (e) => {
     e.preventDefault();
-    guard("탭 등록", async () => {
+    guard("Suite 등록", async () => {
       await api("POST", "/sources", { key: key.value.trim(), sheet: sheet.value.trim(), spreadsheetId: file.value.trim() });
       S.preview.clear();
       S.stale.clear();
@@ -462,11 +533,11 @@ function addSourceForm() {
       return "시트에 탭이 없으면 '탭·헤더 준비'로 만드세요";
     });
   } }, key, sheet, st.provider === "sheets" ? file : null, h("button", { type: "submit", class: "primary" }, "등록"));
-  return h("div", {}, form, h("p", { class: "muted" }, "설정 파일의 sources에 한 줄을 더합니다. 열 구성·축은 다른 탭과 같이 씁니다."));
+  return h("div", {}, form, h("p", { class: "muted" }, "설정 파일의 sources에 한 줄을 더합니다. 열 구성·축은 다른 Suite와 같이 씁니다."));
 }
 
 function removeSource(s) {
-  if (!confirm(`"${s.label}" 탭을 설정에서 뺄까요? 시트와 JSON·이력 파일은 지우지 않습니다.`)) return;
+  if (!confirm(`"${s.label}" Suite를 설정에서 뺄까요? 시트와 JSON·이력 파일은 지우지 않습니다.`)) return;
   guard("등록 해제", async () => {
     const r = await api("DELETE", `/sources/${s.index}`, { key: s.key });
     S.preview.clear();
@@ -482,28 +553,35 @@ function removeSource(s) {
 async function switchSource(i) {
   S.source = Number(i);
   S.selected = null;
-  $("source").value = String(S.source);
+  renderSourceList();
+  renderTools();
   await guard("TC 불러오기", loadTcs);
   renderPreview();
 }
 
 // ---------- wiring ----------
+mountHelp($("help-slot"));
 $("views").addEventListener("click", (e) => {
   const v = e.target.closest("button")?.dataset.view;
   if (v) showView(v);
 });
-$("source").addEventListener("change", (e) => switchSource(e.target.value));
 $("filter").addEventListener("input", renderRows);
-$("new-tc").addEventListener("click", () => {
-  const id = prompt("새 TC ID");
-  if (!id) return;
-  guard(`${id} 만들기`, async () => {
-    await api("POST", `${src()}/tcs`, { id: id.trim(), fields: {} });
-    markStale();
-    await loadTcs();
-    select(id.trim(), "edit");
-  });
+$("new-tc").addEventListener("click", newTcModal);
+$("import").addEventListener("click", () => $("import-file").click());
+$("import-file").addEventListener("change", (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  if (files.length) importFiles(files);
 });
+$("export").addEventListener("click", exportModal);
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || document.body.hasAttribute("data-inspecting")) return;
+  if (closeMenu()) return;
+  if (MODAL.close) return MODAL.close();
+  if (S.selected && !e.target.closest?.("input, textarea, select")) deselect();
+});
+window.addEventListener("pointerdown", (e) => { if (!e.target.closest?.(".ctx-menu")) closeMenu(); });
+window.addEventListener("blur", () => closeMenu());
 $("run-preview").addEventListener("click", () => guard("시트 읽고 Preview", async () => {
   const p = await api("POST", `${src()}/preview`);
   S.preview.set(S.source, p);
@@ -531,7 +609,271 @@ $("apply").addEventListener("click", () => {
   });
 });
 
-guard("불러오기", async () => {
+guard("데이터 읽기", async () => {
   await loadState();
   await loadTcs();
 });
+
+// ---------- footer ----------
+function renderFooter() {
+  if (!S.state) return;
+  const s = S.state.sources[S.source];
+  if (!s) return;
+  $("footer-info").textContent = `Suite ${s.label} · 시트 탭 "${s.sheet}" · TC ${S.tcs.length}개 · 마지막 적용 ${s.syncedAt ? new Date(s.syncedAt).toLocaleString() : "없음"}`;
+}
+
+// ---------- modal ----------
+// One modal at a time. actions: [{ label, kind?: "primary"|"danger", run?: () => any, disabled? }];
+// an action without run just closes. run may return false to keep the modal open.
+const MODAL = { close: null };
+function openModal({ id, title, body, actions = [] }) {
+  if (MODAL.close) MODAL.close();
+  const close = () => {
+    backdrop.remove();
+    MODAL.close = null;
+    if (prevFocus?.isConnected) prevFocus.focus();
+  };
+  const prevFocus = document.activeElement;
+  const buttons = actions.map((a) => h("button", {
+    type: "button",
+    class: a.kind ?? "",
+    disabled: a.disabled,
+    onclick: async () => {
+      if (!a.run) return close();
+      const keep = await a.run();
+      if (keep !== false) close();
+    },
+  }, a.label));
+  const dialog = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": title, "data-ui-id": `modal.${id}` },
+    h("header", {}, title, h("button", { type: "button", "aria-label": "닫기", onclick: close }, "×")),
+    h("div", { class: "modal-body" }, body),
+    buttons.length ? h("footer", {}, buttons) : null,
+  );
+  const backdrop = h("div", { class: "modal-backdrop", onpointerdown: (e) => { if (e.target === backdrop) close(); } }, dialog);
+  $("modal-root").append(backdrop);
+  MODAL.close = close;
+  (dialog.querySelector("input, .primary, .danger") ?? buttons.at(-1))?.focus();
+  return close;
+}
+
+// ---------- row context menu and delete ----------
+function closeMenu() {
+  const had = $("menu-root").firstChild !== null;
+  $("menu-root").replaceChildren();
+  return had;
+}
+
+function openRowMenu(e, id) {
+  e.preventDefault();
+  closeMenu();
+  const menu = h("div", { class: "ctx-menu", role: "menu", "data-ui-id": "rows.menu", "data-ui-instance": id },
+    h("button", { type: "button", role: "menuitem", onclick: () => { closeMenu(); select(id); } }, "열기"),
+    h("button", { type: "button", role: "menuitem", class: "danger", onclick: () => { closeMenu(); confirmDelete(id); } }, "TC 삭제…"),
+  );
+  $("menu-root").append(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(e.clientX, innerWidth - r.width - 8)}px`;
+  menu.style.top = `${Math.min(e.clientY, innerHeight - r.height - 8)}px`;
+  menu.querySelector("button")?.focus();
+}
+
+function confirmDelete(id) {
+  openModal({
+    id: "delete",
+    title: "TC 삭제",
+    body: [
+      h("p", {}, h("strong", {}, id), "의 JSON 파일을 지웁니다."),
+      h("p", { class: "muted" }, "시트 행은 지우지 않습니다. 다음 Preview에 '시트 행 삭제 필요'로 보입니다. 이력이 있으면 이력에서 되돌릴 수 있습니다."),
+    ],
+    actions: [
+      { label: "취소" },
+      { label: "삭제", kind: "danger", run: () => guard(`${id} 삭제`, async () => {
+        await api("DELETE", `${src()}/tcs/${enc(id)}`);
+        if (S.selected === id) S.selected = null;
+        markStale();
+        await loadTcs();
+        await loadState();
+      }) },
+    ],
+  });
+}
+
+function newTcModal() {
+  const input = h("input", { type: "text", placeholder: "예: signup-003", autocomplete: "off" });
+  const err = h("p", { class: "warn" });
+  const create = async () => {
+    const id = input.value.trim();
+    if (!id) { err.textContent = "ID를 입력하세요."; return false; }
+    if (S.tcs.some((t) => t.id === id)) { err.textContent = `${id}는 이미 있습니다.`; return false; }
+    await guard(`${id} 만들기`, async () => {
+      await api("POST", `${src()}/tcs`, { id, fields: {} });
+      markStale();
+      await loadTcs();
+      await loadState();
+      select(id, "edit");
+    });
+  };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); create().then((keep) => keep !== false && MODAL.close?.()); } });
+  openModal({
+    id: "new-tc",
+    title: `새 TC · Suite ${S.state.sources[S.source].label}`,
+    body: [h("p", { class: "muted" }, "로컬 JSON에 빈 TC를 만들고 편집을 엽니다. 시트에는 Preview → 적용으로 추가됩니다."), input, err],
+    actions: [{ label: "취소" }, { label: "만들기", kind: "primary", run: create }],
+  });
+}
+
+// ---------- import (불러오기) ----------
+// Each file may hold one TC ({schemaVersion?, id, fields}) or an array of them.
+async function importFiles(files) {
+  const records = [];
+  const local = [];
+  for (const f of files) {
+    let data;
+    try {
+      data = JSON.parse((await f.text()).replace(/^﻿/, ""));
+    } catch (e) {
+      local.push({ name: f.name, id: null, action: "invalid", changed: [], reason: `JSON이 아님 (${e.message})` });
+      continue;
+    }
+    const list = Array.isArray(data) ? data : [data];
+    list.forEach((r, i) => records.push({ ...(typeof r === "object" && r !== null ? r : {}), name: list.length > 1 ? `${f.name} [${i + 1}]` : f.name }));
+  }
+  let plan = { planId: null, counts: { add: 0, update: 0, same: 0, invalid: 0 }, items: [] };
+  if (records.length) {
+    try {
+      plan = await api("POST", `${src()}/import`, { records });
+    } catch (e) {
+      say(`불러오기 실패: ${e.message}`, "err");
+      return;
+    }
+  }
+  const items = [...plan.items, ...local];
+  const counts = { ...plan.counts, invalid: plan.counts.invalid + local.length };
+  const writes = counts.add + counts.update;
+  const ACT = { add: ["추가", "act-add"], update: ["수정", "act-update"], same: ["같음", "act-same"], invalid: ["건너뜀", "act-invalid"] };
+  openModal({
+    id: "import",
+    title: `JSON 불러오기 · Suite ${S.state.sources[S.source].label}`,
+    body: [
+      h("p", {}, `파일 ${files.length}개 · 추가 ${counts.add} · 수정 ${counts.update} · 같음 ${counts.same} · 건너뜀 ${counts.invalid}`),
+      h("p", { class: "muted" }, "로컬 JSON만 바뀝니다. 수정은 파일 내용으로 TC 전체를 바꿉니다. 시트에는 Preview → 적용으로 나갑니다."),
+      h("table", { class: "grid diff" },
+        h("thead", {}, h("tr", {}, h("th", {}, "파일"), h("th", {}, "ID"), h("th", {}, "동작"), h("th", {}, "내용"))),
+        h("tbody", {}, items.map((x) => h("tr", {},
+          h("td", {}, x.name), h("td", {}, x.id ?? "—"),
+          h("td", { class: ACT[x.action][1] }, ACT[x.action][0]),
+          h("td", { class: "muted" }, x.action === "invalid" ? x.reason : x.action === "same" ? "" : x.changed.join(", "))))),
+      ),
+    ],
+    actions: [
+      { label: "취소" },
+      { label: writes ? `${writes}개 가져오기` : "가져올 것 없음", kind: "primary", disabled: !writes, run: () => guard("불러오기", async () => {
+        const r = await api("POST", `${src()}/import`, { records, apply: true, planId: plan.planId });
+        markStale();
+        await loadTcs();
+        await loadState();
+        return `${r.applied}개 반영`;
+      }) },
+    ],
+  });
+}
+
+// ---------- export (내보내기) ----------
+function exportModal() {
+  const s = S.state.sources[S.source];
+  openModal({
+    id: "export",
+    title: `내보내기 · Suite ${s.label}`,
+    body: h("div", { class: "choice" },
+      h("button", { type: "button", "data-ui-id": "modal.export.sheet", onclick: () => {
+        MODAL.close();
+        showView("preview");
+        $("run-preview").click();
+      } }, h("strong", {}, "현재 시트에 반영"), h("span", {}, `시트 탭 "${s.sheet}"를 읽어 Preview를 만듭니다. 바뀔 칸을 확인한 뒤 '적용'을 눌러야 시트에 씁니다.`)),
+      h("button", { type: "button", "data-ui-id": "modal.export.zip", onclick: () => { MODAL.close(); downloadZip(s); } },
+        h("strong", {}, "ZIP 파일로 JSON 다운로드"), h("span", {}, `TC ${S.tcs.length}개를 저장 형식 그대로(파일 하나에 TC 하나) 묶어 내려받습니다. 불러오기로 다시 가져올 수 있습니다.`)),
+    ),
+    actions: [{ label: "닫기" }],
+  });
+}
+
+function downloadZip(s) {
+  const te = new TextEncoder();
+  const folder = (s.key || s.sheet).replace(/[\\/:*?"<>|]/g, "_");
+  const files = S.tcs.map((tc) => ({
+    name: `${folder}/${tc.file}`,
+    data: te.encode(JSON.stringify({ schemaVersion: 1, id: tc.id, fields: tc.fields }, null, 2) + "\n"),
+  }));
+  const blob = makeZip(files);
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
+  const a = h("a", { href: URL.createObjectURL(blob), download: `tc-${folder}-${stamp}.zip` });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+  say(`ZIP 다운로드: TC ${files.length}개`, "ok");
+}
+
+// Minimal ZIP writer (stored, no compression; UTF-8 names). Enough for a few thousand small JSON files.
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function makeZip(files) {
+  const te = new TextEncoder();
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = te.encode(f.name);
+    const crc = crc32(f.data);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true); // UTF-8 names
+    local.setUint16(8, 0, true); // stored
+    local.setUint16(10, time, true);
+    local.setUint16(12, date, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, f.data.length, true);
+    local.setUint32(22, f.data.length, true);
+    local.setUint16(26, name.length, true);
+    parts.push(local, name, f.data);
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014b50, true);
+    cen.setUint16(4, 20, true);
+    cen.setUint16(6, 20, true);
+    cen.setUint16(8, 0x0800, true);
+    cen.setUint16(10, 0, true);
+    cen.setUint16(12, time, true);
+    cen.setUint16(14, date, true);
+    cen.setUint32(16, crc, true);
+    cen.setUint32(20, f.data.length, true);
+    cen.setUint32(24, f.data.length, true);
+    cen.setUint16(28, name.length, true);
+    cen.setUint32(42, offset, true);
+    central.push(cen, name);
+    offset += 30 + name.length + f.data.length;
+  }
+  const cenSize = central.reduce((n, p) => n + p.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, cenSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end], { type: "application/zip" });
+}

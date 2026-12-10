@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -19,9 +19,25 @@ const STATIC: Record<string, string> = {
   "/": "index.html",
   "/app.js": "app.js",
   "/style.css": "style.css",
+  "/help.js": "help.js",
+  "/fonts/PretendardVariable.woff2": "fonts/PretendardVariable.woff2",
 };
-const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8" };
+/** Served only with the dev option (pnpm dev): the UI inspector. */
+const DEV_STATIC: Record<string, string> = {
+  "/inspector.js": "inspector.js",
+  "/inspector.css": "inspector.css",
+};
+const DEV_TAGS = '<link rel="stylesheet" href="/inspector.css">\n  <script type="module" src="/inspector.js"></script>';
+const TYPES: Record<string, string> = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  woff2: "font/woff2",
+};
 const MAX_BODY = 1 << 20;
+/** JSON import sends many TC files at once. */
+const MAX_IMPORT_BODY = 16 << 20;
+const MAX_IMPORT_RECORDS = 5000;
 
 class HttpError extends Error {
   readonly status: number;
@@ -49,6 +65,8 @@ export interface Dashboard {
 export interface DashboardOptions {
   /** Config file the dashboard may edit to add or remove sources. Without it, source management is off. */
   configPath?: string;
+  /** Development mode (pnpm dev): serve and load the UI inspector. Off for plain serve. */
+  dev?: boolean;
 }
 
 export function createDashboard(initial: Config, providerFor: ProviderFor, opts: DashboardOptions = {}): Dashboard {
@@ -61,7 +79,7 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
 
   /** Raw config JSON, for edits that keep every other key as the owner wrote it. */
   async function readRawConfig(): Promise<Record<string, unknown>> {
-    if (!configPath) throw new HttpError(409, "설정 파일 경로 없이 시작됨: 탭 등록은 CLI serve --config로 시작했을 때만");
+    if (!configPath) throw new HttpError(409, "설정 파일 경로 없이 시작됨: Suite 등록은 CLI serve --config로 시작했을 때만");
     const raw = parseJson(await readFile(configPath, "utf8"));
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new HttpError(409, "설정 파일이 JSON 객체가 아님");
     return raw as Record<string, unknown>;
@@ -212,7 +230,7 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
       const body = (await readBody(req)) as { key?: unknown; sheet?: unknown; spreadsheetId?: unknown };
       const raw = await readRawConfig();
       if (raw.sources === undefined) {
-        throw new HttpError(409, '설정이 단일 "sheet" 형식: 탭을 여럿 두려면 설정을 "sources"로 바꾸고 기존 data/tcs·.sync·history를 data/sources/<key>/로 옮겨야 함(직접, README 참고)');
+        throw new HttpError(409, '설정이 단일 "sheet" 형식: Suite를 여럿 두려면 설정을 "sources"로 바꾸고 기존 data/tcs·.sync·history를 data/sources/<key>/로 옮겨야 함(직접, README 참고)');
       }
       if (!Array.isArray(raw.sources)) throw new HttpError(409, "설정 sources가 배열이 아님");
       const entry: Record<string, unknown> = { key: body.key, sheet: body.sheet };
@@ -230,10 +248,10 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
     // DELETE /api/sources/:i {key}: unregister from the config. JSON, base and history stay on disk.
     if (rest.length === 0 && method === "DELETE") {
       const body = (await readBody(req)) as { key?: unknown };
-      if (body.key !== src.key) throw new HttpError(409, "탭 목록이 바뀜: 새로 고친 뒤 다시 하세요");
+      if (body.key !== src.key) throw new HttpError(409, "Suite 목록이 바뀜: 새로 고친 뒤 다시 하세요");
       const raw = await readRawConfig();
-      if (!Array.isArray(raw.sources)) throw new HttpError(409, '설정이 단일 "sheet" 형식: 하나뿐인 탭은 해제할 수 없음');
-      if (raw.sources.length <= 1) throw new HttpError(409, "마지막 탭은 해제할 수 없음");
+      if (!Array.isArray(raw.sources)) throw new HttpError(409, '설정이 단일 "sheet" 형식: 하나뿐인 Suite는 해제할 수 없음');
+      if (raw.sources.length <= 1) throw new HttpError(409, "마지막 Suite는 해제할 수 없음");
       const kept = raw.sources.filter((s) => !(typeof s === "object" && s !== null && (s as { key?: unknown }).key === src.key));
       if (kept.length !== raw.sources.length - 1) throw new HttpError(409, `설정에서 key "${src.key}"를 하나로 찾지 못함`);
       await saveConfig({ ...raw, sources: kept });
@@ -264,6 +282,44 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
         await store.delete(id);
         return { ok: true, id, note: "JSON만 지움. 시트 행은 지우지 않으며 다음 Preview에 '시트 행 삭제 필요'로 보임" };
       }
+    }
+    // POST /api/sources/:i/import {records:[{name?, schemaVersion?, id, fields}]}: preview what each record does
+    // to local JSON; with {apply:true, planId} write the adds and updates (only if nothing changed since).
+    if (rest.length === 1 && rest[0] === "import" && method === "POST") {
+      const body = (await readBody(req, MAX_IMPORT_BODY)) as { records?: unknown; apply?: unknown; planId?: unknown };
+      if (!Array.isArray(body.records) || body.records.length === 0) throw new HttpError(400, "records는 비어 있지 않은 배열");
+      if (body.records.length > MAX_IMPORT_RECORDS) throw new HttpError(413, `한 번에 ${MAX_IMPORT_RECORDS}개까지`);
+      const local = await store.readAll();
+      const seen = new Set<string>();
+      const items: { name: string; id: string | null; action: "add" | "update" | "same" | "invalid"; changed: string[]; reason?: string; fields?: Fields }[] = [];
+      for (const [i, raw] of body.records.entries()) {
+        const r = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {}) as { name?: unknown; schemaVersion?: unknown; id?: unknown; fields?: unknown };
+        const name = typeof r.name === "string" && r.name ? r.name : `#${i + 1}`;
+        try {
+          if (r.schemaVersion !== undefined && r.schemaVersion !== 1) throw new HttpError(400, `지원하지 않는 schemaVersion ${JSON.stringify(r.schemaVersion)}`);
+          const id = checkId(r.id);
+          const fields = checkFields(id, r.fields);
+          if (seen.has(id)) throw new HttpError(400, "가져올 목록 안에 같은 ID가 또 있음");
+          seen.add(id);
+          if (local.unreadable.includes(JsonStore.fileName(id))) throw new HttpError(409, "기존 JSON 파일을 읽지 못함: 먼저 고치세요");
+          const existing = local.records.get(id);
+          const changed = existing ? changedFields(existing, fields) : Object.keys(fields).filter((k) => fields[k] !== "");
+          items.push({ name, id, action: !existing ? "add" : changed.length ? "update" : "same", changed, fields });
+        } catch (e) {
+          items.push({ name, id: typeof r.id === "string" ? r.id : null, action: "invalid", changed: [], reason: (e as Error).message });
+        }
+      }
+      const writes = items.filter((x) => x.action === "add" || x.action === "update");
+      const planId = createHash("sha256")
+        .update(JSON.stringify(writes.map((x) => [x.id, x.action, x.fields, local.records.get(x.id!) ?? null])))
+        .digest("hex");
+      const counts = { add: 0, update: 0, same: 0, invalid: 0 };
+      for (const x of items) counts[x.action]++;
+      const summary = { planId, counts, items: items.map(({ fields: _f, ...x }) => x) };
+      if (body.apply !== true) return summary;
+      if (body.planId !== planId) throw new HttpError(409, "미리 본 뒤 JSON이 바뀜: 아무것도 쓰지 않음. 다시 불러오기 하세요");
+      for (const x of writes) await store.write(x.id!, x.fields!);
+      return { ...summary, applied: writes.length };
     }
     if (rest.length === 3 && rest[0] === "tcs" && rest[2] === "history" && method === "GET") {
       const id = checkId(rest[1]);
@@ -331,13 +387,16 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
     if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return send(res, 403, { error: "로컬 주소로만 접속" });
     const url = new URL(req.url ?? "/", `http://${host}`);
 
-    const file = STATIC[url.pathname];
+    const file = STATIC[url.pathname] ?? (opts.dev ? DEV_STATIC[url.pathname] : undefined);
     if (file && req.method === "GET") {
-      let body = await readFile(join(STATIC_DIR, file), "utf8");
-      if (file === "index.html") body = body.replace("__TC2J_TOKEN__", token);
+      const ext = file.split(".").pop()!;
+      let body: string | Buffer;
+      if (ext === "woff2") body = await readFile(join(STATIC_DIR, file));
+      else body = await readFile(join(STATIC_DIR, file), "utf8");
+      if (file === "index.html") body = (body as string).replace("__TC2J_TOKEN__", token).replace("<!--TC2J_DEV-->", opts.dev ? DEV_TAGS : "");
       res.writeHead(200, {
-        "content-type": TYPES[file.split(".").pop()!]!,
-        "cache-control": "no-store",
+        "content-type": TYPES[ext]!,
+        "cache-control": ext === "woff2" ? "max-age=86400" : "no-store",
         "x-content-type-options": "nosniff",
         "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
       });
@@ -381,13 +440,13 @@ function send(res: ServerResponse, status: number, data: unknown): void {
   res.end(JSON.stringify(data));
 }
 
-async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readBody(req: IncomingMessage, limit = MAX_BODY): Promise<Record<string, unknown>> {
   if (!(req.headers["content-type"] ?? "").startsWith("application/json")) throw new HttpError(415, "application/json만 받음");
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, "본문이 너무 큼");
+    if (size > limit) throw new HttpError(413, "본문이 너무 큼");
     chunks.push(chunk);
   }
   try {

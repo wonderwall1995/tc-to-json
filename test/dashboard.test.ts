@@ -294,3 +294,92 @@ test("dashboard apply needs the cleared-cell count past clearGuard", async () =>
     await t.cleanup();
   }
 });
+function getRaw(port: number, path: string) {
+  return new Promise<{ status: number; type: string | undefined; body: Buffer }>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, method: "GET", path, headers: { host: `127.0.0.1:${port}` } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, type: res.headers["content-type"], body: Buffer.concat(chunks) }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+test("dashboard: UI inspector only with dev, Pretendard font served as binary", async () => {
+  const t = await setup([["ID", "동작", "결과"]]);
+  const plain = createDashboard(t.cfg, async () => t.provider);
+  const dev = createDashboard(t.cfg, async () => t.provider, { dev: true });
+  const [pp, dp] = [await plain.listen(0), await dev.listen(0)];
+  try {
+    const page = await call(pp, "GET", "/");
+    assert.doesNotMatch(page.text, /inspector\.(js|css)/);
+    assert.doesNotMatch(page.text, /TC2J_DEV/);
+    assert.equal((await call(pp, "GET", "/inspector.js")).status, 404);
+    assert.equal((await call(pp, "GET", "/help.js")).status, 200); // help is not dev-only
+
+    const devPage = await call(dp, "GET", "/");
+    assert.match(devPage.text, /src="\/inspector\.js"/);
+    assert.match(devPage.text, /href="\/inspector\.css"/);
+    const js = await getRaw(dp, "/inspector.js");
+    assert.equal(js.status, 200);
+    assert.match(js.type ?? "", /text\/javascript/);
+
+    const font = await getRaw(pp, "/fonts/PretendardVariable.woff2");
+    assert.equal(font.status, 200);
+    assert.equal(font.type, "font/woff2");
+    assert.equal(font.body.subarray(0, 4).toString("latin1"), "wOF2");
+  } finally {
+    plain.server.close();
+    dev.server.close();
+    await t.cleanup();
+  }
+});
+
+test("dashboard import: preview add/update/same/invalid, apply only the previewed plan", async () => {
+  const t = await setup([
+    ["ID", "동작", "결과"],
+    ["T1", "a", ""],
+  ]);
+  await t.sync();
+  const dash = createDashboard(t.cfg, async () => t.provider);
+  const port = await dash.listen(0);
+  const tok = dash.token;
+  try {
+    const records = [
+      { name: "t1.json", schemaVersion: 1, id: "T1", fields: { ID: "T1", 동작: "a2", 결과: "" } },
+      { name: "t2.json", id: "T2", fields: { 동작: "b" } },
+      { name: "same.json", id: "T2", fields: { 동작: "dup" } },
+      { name: "bad.json", schemaVersion: 9, id: "T3", fields: {} },
+      { name: "nofields.json", id: "T4" },
+    ];
+    const plan = await call(port, "POST", "/api/sources/0/import", { token: tok, body: { records } });
+    assert.equal(plan.status, 200);
+    assert.deepEqual(plan.data.counts, { add: 1, update: 1, same: 0, invalid: 3 });
+    assert.deepEqual(plan.data.items.map((x: any) => [x.name, x.action]), [["t1.json", "update"], ["t2.json", "add"], ["same.json", "invalid"], ["bad.json", "invalid"], ["nofields.json", "invalid"]]);
+    assert.deepEqual(plan.data.items[0].changed, ["동작"]);
+    assert.equal((await t.store.readAll()).records.get("T1")?.동작, "a"); // preview writes nothing
+
+    // A change after the preview refuses the apply.
+    await t.store.write("T1", { ID: "T1", 동작: "edited", 결과: "" });
+    const stale = await call(port, "POST", "/api/sources/0/import", { token: tok, body: { records, apply: true, planId: plan.data.planId } });
+    assert.equal(stale.status, 409);
+    assert.equal((await t.store.readAll()).records.has("T2"), false);
+
+    const again = await call(port, "POST", "/api/sources/0/import", { token: tok, body: { records } });
+    const done = await call(port, "POST", "/api/sources/0/import", { token: tok, body: { records, apply: true, planId: again.data.planId } });
+    assert.equal(done.status, 200);
+    assert.equal(done.data.applied, 2);
+    const local = (await t.store.readAll()).records;
+    assert.equal(local.get("T1")?.동작, "a2");
+    assert.deepEqual(local.get("T2"), { 동작: "b", ID: "T2" });
+
+    // Importing the same content again changes nothing.
+    const same = await call(port, "POST", "/api/sources/0/import", { token: tok, body: { records: records.slice(0, 2) } });
+    assert.deepEqual(same.data.counts, { add: 0, update: 0, same: 2, invalid: 0 });
+    assert.equal((await call(port, "POST", "/api/sources/0/import", { body: { records } })).status, 403); // token required
+  } finally {
+    dash.server.close();
+    await t.cleanup();
+  }
+});

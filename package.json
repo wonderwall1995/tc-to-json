@@ -9,7 +9,7 @@
   },
   "scripts": {
     "cli": "node src/cli.ts",
-    "dev": "node src/cli.ts serve",
+    "dev": "node src/cli.ts serve --dev",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
