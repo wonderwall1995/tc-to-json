@@ -1,0 +1,72 @@
+# tc-to-json
+
+QA TestCase를 Google Sheets 행 단위로 JSON에 옮기고, 사람이 시트와 JSON 어느 쪽을 고쳐도 양쪽을 맞춘다.
+
+- 쓰기는 평면: 시트 1행 = `data/tcs/<ID>.json` 1개. 필드 키는 시트 헤더 이름 그대로다(컬럼 구성은 아직 미정이라 고정하지 않음).
+- 읽기는 입체: 축 열(기능·조건·환경·관련 DB 컬럼 등)로 교차해 빈 칸(누락 후보)을 본다.
+- 반복 단계는 조각 탭에 두고 셀에서 `@id`로 참조한다(1단계만).
+
+## 실행
+
+Node 22.18 이상(TypeScript를 빌드 없이 직접 실행).
+
+```powershell
+pnpm install
+node src/cli.ts init                          # 탭·헤더 준비 미리 보기(--apply로 반영)
+node src/cli.ts sync --config <설정>           # 미리 보기
+node src/cli.ts sync --apply --config <설정>   # 반영
+node src/cli.ts coverage 기능 조건 --config <설정>
+node src/cli.ts show TC-001 --config <설정>
+pnpm test; pnpm typecheck
+```
+
+Google 없이 해 보기: `examples/config.file.json`은 `examples/sample-sheet.json`을 시트 대신 쓴다. 이 파일들은 반영 시 바뀌므로 복사본으로 실행한다.
+
+## 시트 준비 (init)
+
+- 설정의 `columns`(없으면 기본 템플릿)와 `fragmentSheet`를 기준으로: 없는 탭은 만들고, 빈 헤더 행은 채우고, 헤더가 있으면 빠진 열만 끝에 추가한다.
+- 기존 열의 이름 변경·순서 변경·삭제와 데이터 행 수정은 하지 않는다. 헤더가 비었는데 아래에 데이터가 있으면 손대지 않고 보고한다.
+
+## 맥락 열
+
+설정 `contextColumn`(예: `맥락`) 칸에는 JSON 객체를 넣는다. 빈 칸은 맥락 없음.
+
+```json
+{"db": ["users.balance"], "ced": ["balance"], "memo": "잔액 합산 기준"}
+```
+
+- `db`: `테이블.컬럼` 목록(CED 노트의 `appearsIn`과 연결), `ced`: CED 키 노트 이름. 그 밖의 키는 자유.
+- 형식이 틀리면 sync가 "주의 맥락 …"으로 알려 주지만 동기화는 막지 않는다. `show <ID>`는 맥락을 보기 좋게 펼친다.
+- 열 이름 변경: `node src/cli.ts rename-column <옛> <새> [--apply]`. 데이터는 제자리, 다음 sync에서 JSON 키도 바뀐다. 설정의 columns·axes·contextColumn은 직접 맞춘다.
+
+## 동기화 규칙
+
+마지막 동기화 상태(`data/.sync/base.json`)를 기준으로 필드 단위 3-way 병합한다.
+
+| 상황 | 결과 |
+| --- | --- |
+| 한쪽만 바뀜 | 바뀐 값이 다른 쪽으로 간다 |
+| 양쪽이 같은 값으로 바뀜 | 그대로 수렴 |
+| 같은 필드를 양쪽이 다르게 바꿈 | 충돌. 그 TC는 양쪽 모두 손대지 않는다 |
+| JSON에서 새 ID | 시트 끝에 행 추가 |
+| 시트에서 새 ID | JSON 파일 생성 |
+| 시트에서 행 삭제, JSON 변화 없음 | JSON 삭제 |
+| JSON 삭제, 시트 변화 없음 | 시트 행은 지우지 않고 "사람이 직접 삭제"로 보고 |
+| JSON에 시트에 없는 열 | 보류(시트에 열을 먼저 추가) |
+| JSON 파일을 읽을 수 없음 | 전체 반영 차단(삭제로 오인 방지) |
+
+- 충돌 해결: 시트나 JSON 한쪽 값을 다른 쪽과 같게 고친 뒤 다시 sync.
+- 시트에는 바뀐 셀만 RAW 텍스트로 쓴다. 반영 직전 시트를 다시 읽어, 계획 이후 대상 행이 바뀌었으면 아무것도 쓰지 않고 중단한다.
+- 시트에서 ID가 비었거나 중복된 행은 동기화하지 않고 보고한다.
+
+## Google Sheets 연결 (서비스 계정)
+
+1. Google Cloud 콘솔에서 프로젝트 생성, Google Sheets API 사용 설정(결제 계정 불필요).
+2. 서비스 계정 생성 → 키(JSON) 발급. 저장소 밖에 보관한다. 커밋 금지.
+3. 대상 스프레드시트를 서비스 계정 이메일(`...@...iam.gserviceaccount.com`)에 편집자로 공유.
+4. `examples/config.sheets.json`을 복사해 `tc-to-json.config.json`으로 두고 `spreadsheetId` 입력(이 파일은 Git 제외).
+5. 키 파일 경로를 설정 `provider.keyFile`에 슬래시(`C:/...`)로 적거나, 환경 변수 `TC2J_GOOGLE_KEY`(이름은 `credentialsEnv`로 변경 가능)에 지정한다. `projects/tc-to-json` 폴더에서 `node src/cli.ts sync`를 실행한다.
+
+## CED
+
+`ced/<제품>/`에 dbviewer-tagger가 만든 CED(`.ced-manifest.json` + 키별 Markdown)를 복사해 둔다. 연계 기능은 후속 작업.

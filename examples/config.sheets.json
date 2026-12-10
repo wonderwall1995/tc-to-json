@@ -1,0 +1,15 @@
+{
+  "provider": {
+    "type": "sheets",
+    "spreadsheetId": "<스프레드시트 URL의 /d/ 와 /edit 사이 값>",
+    "keyFile": "<저장소 밖 키 파일 경로, 예: C:/Users/me/.secrets/tc-to-json-sa.json — 슬래시(/) 사용>"
+  },
+  "sheet": "TC",
+  "headerRow": 1,
+  "idColumn": "ID",
+  "columns": ["ID", "대분류", "중분류", "소분류", "사전 조건", "동작", "기대 결과", "테스트데이터", "결과", "비고", "맥락", "환경"],
+  "axes": ["대분류", "중분류", "소분류", "환경"],
+  "contextColumn": "맥락",
+  "fragmentSheet": "조각",
+  "dataDir": "data"
+}

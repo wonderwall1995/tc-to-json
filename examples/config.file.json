@@ -1,0 +1,9 @@
+{
+  "provider": { "type": "file", "path": "sample-sheet.json" },
+  "sheet": "TC",
+  "headerRow": 1,
+  "idColumn": "ID",
+  "axes": ["기능", "조건", "환경", "관련 DB 컬럼"],
+  "fragmentSheet": "조각",
+  "dataDir": "data"
+}

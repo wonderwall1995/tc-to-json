@@ -1,0 +1,142 @@
+import type { Config } from "./config.ts";
+import { parseContext } from "./context.ts";
+import { checkFragments, parseFragmentTable, type Fragments } from "./fragments.ts";
+import { merge3, type MergeResult, type Side } from "./merge.ts";
+import { fieldValue, hashFields, type Fields } from "./model.ts";
+import type { CellWrite, TableProvider } from "./provider.ts";
+import type { JsonStore } from "./store.ts";
+import { parseTable, recordToCells, unknownColumns, type SheetRow } from "./table.ts";
+
+export interface Plan {
+  headers: string[];
+  sheetRows: Map<string, SheetRow>;
+  merge: MergeResult;
+  /** IDs left untouched on both sides because they cannot be written safely. */
+  held: Map<string, string>;
+  issues: string[];
+  /** Reasons the plan must not be applied (e.g. unreadable JSON files that would look deleted). */
+  blockers: string[];
+  fragments?: Fragments;
+}
+
+export class SheetChangedError extends Error {}
+export class SyncBlockedError extends Error {}
+
+/** Read both sides and compute what a sync would change. Writes nothing. */
+export async function planSync(cfg: Config, provider: TableProvider, store: JsonStore): Promise<Plan> {
+  const table = parseTable(await provider.read(cfg.sheet), cfg.idColumn, cfg.headerRow);
+  const issues = [...table.issues.map((i) => `시트: ${i}`)];
+  if (!table.headers.includes(cfg.idColumn)) throw new Error(issues.join("\n"));
+
+  const local = await store.readAll();
+  issues.push(...local.issues.map((i) => `JSON: ${i}`));
+  const base = await store.readBase();
+  const held = new Map<string, string>();
+
+  const json: Side = new Map();
+  for (const [id, fields] of local.records) {
+    const idCell = fieldValue(fields, cfg.idColumn);
+    if (idCell !== "" && idCell !== id) {
+      held.set(id, `JSON의 "${cfg.idColumn}" 값 "${idCell}"이 id와 다름`);
+      continue;
+    }
+    json.set(id, { ...fields, [cfg.idColumn]: id });
+  }
+  const sheet: Side = new Map([...table.rows].map(([id, row]) => [id, row.record.fields]));
+  // A held JSON record must not look deleted: hide it from all three sides.
+  for (const id of held.keys()) {
+    sheet.delete(id);
+    base.delete(id);
+  }
+
+  const merge = merge3(base, json, sheet);
+  for (const rec of [...merge.sheetUpdate, ...merge.sheetAdd]) {
+    const unknown = unknownColumns(table.headers, rec.fields);
+    if (unknown.length > 0) held.set(rec.id, `시트에 없는 열: ${unknown.join(", ")}`);
+  }
+  if (held.size > 0) {
+    const fullBase = await store.readBase();
+    const drop = <T extends { id: string }>(xs: T[]) => xs.filter((x) => !held.has(x.id));
+    merge.sheetUpdate = drop(merge.sheetUpdate);
+    merge.sheetAdd = drop(merge.sheetAdd);
+    merge.jsonWrite = drop(merge.jsonWrite);
+    merge.jsonDelete = merge.jsonDelete.filter((id) => !held.has(id));
+    for (const id of held.keys()) {
+      const b = fullBase.get(id);
+      if (b) merge.nextBase.set(id, b);
+      else merge.nextBase.delete(id);
+    }
+  }
+
+  // Context cells are checked but never block a sync: the sheet is where people type them.
+  if (cfg.contextColumn) {
+    const found = new Set<string>();
+    for (const [where, side] of [["시트", sheet], ["JSON", json]] as const) {
+      for (const [id, fields] of side) {
+        for (const err of parseContext(fieldValue(fields, cfg.contextColumn)).errors) found.add(`맥락 ${id}(${where}): ${err}`);
+      }
+    }
+    issues.push(...[...found].sort());
+  }
+
+  let fragments: Fragments | undefined;
+  if (cfg.fragmentSheet) {
+    // Fragments are optional: a missing tab is a notice, not a reason to stop syncing TestCases.
+    let raw: string[][] | undefined;
+    try {
+      raw = await provider.read(cfg.fragmentSheet);
+    } catch (e) {
+      issues.push(`조각: "${cfg.fragmentSheet}" 탭을 읽지 못해 건너뜀 (${(e as Error).message})`);
+    }
+    if (raw) {
+      const parsed = parseFragmentTable(raw);
+      fragments = parsed.fragments;
+      issues.push(...[...parsed.issues, ...checkFragments(fragments)].map((i) => `조각: ${i}`));
+    }
+  }
+
+  const blockers = local.unreadable.map((n) => `JSON 파일 ${n}을 읽지 못함: 고치기 전에는 반영하지 않음(삭제로 오인 방지)`);
+  return { headers: table.headers, sheetRows: table.rows, merge, held, issues, blockers, fragments };
+}
+
+/**
+ * Apply a plan. The sheet is read again first; if any row the plan touches
+ * changed in the meantime, nothing is written and the sync must be planned again.
+ */
+export async function applySync(cfg: Config, provider: TableProvider, store: JsonStore, plan: Plan): Promise<void> {
+  if (plan.blockers.length > 0) throw new SyncBlockedError(plan.blockers.join("\n"));
+  const now = parseTable(await provider.read(cfg.sheet), cfg.idColumn, cfg.headerRow);
+  if (now.headers.join("\u0000") !== plan.headers.join("\u0000")) throw new SheetChangedError("시트 헤더가 계획 이후 바뀜");
+
+  const cells: CellWrite[] = [];
+  for (const rec of plan.merge.sheetUpdate) {
+    const before = plan.sheetRows.get(rec.id);
+    const current = now.rows.get(rec.id);
+    if (!before || !current || current.rowNumber !== before.rowNumber || hashFields(current.record.fields) !== hashFields(before.record.fields)) {
+      throw new SheetChangedError(`행 "${rec.id}"이 계획 이후 바뀜`);
+    }
+    plan.headers.forEach((h, col) => {
+      if (h === "") return;
+      const value = fieldValue(rec.fields, h);
+      if (value !== fieldValue(current.record.fields, h)) cells.push({ row: current.rowNumber, col, value });
+    });
+  }
+  for (const rec of plan.merge.sheetAdd) {
+    if (now.rows.has(rec.id)) throw new SheetChangedError(`행 "${rec.id}"이 계획 이후 시트에 생김`);
+  }
+  const appends = plan.merge.sheetAdd.map((rec) => recordToCells(plan.headers, rec.fields));
+
+  if (cells.length > 0 || appends.length > 0) await provider.write(cfg.sheet, cells, appends);
+  // If anything below fails, base stays old and the next sync converges from the sheet.
+  for (const rec of plan.merge.jsonWrite) await store.write(rec.id, onlyHeaders(plan.headers, rec.fields));
+  for (const id of plan.merge.jsonDelete) await store.delete(id);
+  if (plan.fragments) await store.writeJson("fragments.json", Object.fromEntries(plan.fragments));
+  await store.writeBase(plan.merge.nextBase);
+}
+
+/** JSON written from the sheet carries every column, in sheet order. */
+function onlyHeaders(headers: string[], fields: Fields): Fields {
+  const out: Fields = {};
+  for (const h of headers) if (h !== "") out[h] = fieldValue(fields, h);
+  return out;
+}

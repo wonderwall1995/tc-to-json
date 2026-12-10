@@ -1,0 +1,6 @@
+node_modules/
+# Service account keys must never be committed. Keep them outside the repo.
+*.key.json
+.secrets/
+# Local config may contain a spreadsheet id you do not want to share.
+tc-to-json.config.json

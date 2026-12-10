@@ -1,0 +1,22 @@
+{
+  "name": "tc-to-json",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "QA TestCase rows in Google Sheets <-> per-row JSON with 3-way sync",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "cli": "node src/cli.ts",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "google-auth-library": "^11.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}
