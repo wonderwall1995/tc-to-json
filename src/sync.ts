@@ -1,4 +1,4 @@
-import { executionColumnsOf, type Config, type Source } from "./config.ts";
+import { clearGuardOf, deleteGuardOf, executionColumnsOf, type Config, type Source } from "./config.ts";
 import { HistoryStore, type Revision } from "./history.ts";
 import { parseContext } from "./context.ts";
 import { checkFragments, parseFragmentTable, type Fragments } from "./fragments.ts";
@@ -24,10 +24,33 @@ export interface Plan {
   local: Side;
   /** Local JSON + base when planned; apply refuses if either changed since. */
   fingerprint: string;
+  /** JSON deletions this plan would make, and whether they exceed the guard and need a confirmed count. */
+  deletes: { count: number; limit: number; needsConfirm: boolean };
+  /** Filled cells this plan would empty (execution columns and renamed columns excluded), and whether they exceed clearGuard. */
+  clears: { count: number; limit: number; needsConfirm: boolean; cells: ClearedCell[] };
+}
+
+/** A filled cell that apply would empty: in the sheet (from JSON) or in a JSON file (from the sheet). */
+export interface ClearedCell {
+  id: string;
+  field: string;
+  side: "sheet" | "json";
+  before: string;
+}
+
+export interface ApplyOptions {
+  /** Confirms a guarded mass delete: must equal the planned deletion count. */
+  allowDeletes?: number;
+  /** Confirms a guarded mass clear: must equal the planned cleared-cell count. */
+  allowClears?: number;
 }
 
 export class SheetChangedError extends Error {}
 export class SyncBlockedError extends Error {}
+/** More JSON deletions than the guard allows, without a matching confirmed count. */
+export class MassDeleteError extends Error {}
+/** More filled cells emptied than clearGuard allows, without a matching confirmed count. */
+export class MassClearError extends Error {}
 /** JSON files or the base changed after the plan was made: applying it could undo those edits. */
 export class LocalChangedError extends Error {}
 
@@ -99,7 +122,39 @@ export async function planSync(cfg: Config, src: Source, provider: TableProvider
 
   const blockers = local.unreadable.map((n) => `JSON 파일 ${n}을 읽지 못함: 고치기 전에는 반영하지 않음(삭제로 오인 방지)`);
   const ids = new Set([...table.rows.keys(), ...local.records.keys()]);
-  return { headers: table.headers, sheetRows: table.rows, merge, held, issues, blockers, ids, local: local.records, fingerprint };
+  const limit = deleteGuardOf(cfg);
+  const deletes = { count: merge.jsonDelete.length, limit, needsConfirm: merge.jsonDelete.length > limit };
+  const cells = clearedCells(cfg, table.headers, table.rows, local.records, merge);
+  const clearLimit = clearGuardOf(cfg);
+  const clears = { count: cells.length, limit: clearLimit, needsConfirm: cells.length > clearLimit, cells };
+  return { headers: table.headers, sheetRows: table.rows, merge, held, issues, blockers, ids, local: local.records, fingerprint, deletes, clears };
+}
+
+/**
+ * Filled cells the merge would leave empty. A value that reappears under a field
+ * the record did not have before (a renamed column) moved; it was not cleared.
+ * Execution columns are reset on purpose between runs and are not counted.
+ */
+export function clearedCells(cfg: Config, headers: string[], sheetRows: Map<string, SheetRow>, local: Side, merge: MergeResult): ClearedCell[] {
+  const skip = new Set([cfg.idColumn, ...executionColumnsOf(cfg)]);
+  const out: ClearedCell[] = [];
+  const scan = (id: string, side: ClearedCell["side"], before: Fields, after: Fields) => {
+    const moved = new Set(Object.keys(after).filter((k) => fieldValue(before, k) === "" && fieldValue(after, k) !== "").map((k) => after[k]));
+    for (const field of Object.keys(before)) {
+      const was = fieldValue(before, field);
+      if (skip.has(field) || was === "" || fieldValue(after, field) !== "" || moved.has(was)) continue;
+      out.push({ id, field, side, before: was });
+    }
+  };
+  for (const rec of merge.sheetUpdate) {
+    const row = sheetRows.get(rec.id);
+    if (row) scan(rec.id, "sheet", row.record.fields, rec.fields);
+  }
+  for (const rec of merge.jsonWrite) {
+    const was = local.get(rec.id);
+    if (was) scan(rec.id, "json", was, onlyHeaders(headers, rec.fields));
+  }
+  return out;
 }
 
 /**
@@ -129,8 +184,20 @@ export function duplicateIds(perSource: Array<[string, Set<string>]>): Map<strin
  * Apply a plan. The sheet is read again first; if any row the plan touches
  * changed in the meantime, nothing is written and the sync must be planned again.
  */
-export async function applySync(cfg: Config, src: Source, provider: TableProvider, store: JsonStore, plan: Plan): Promise<Revision[]> {
+export async function applySync(cfg: Config, src: Source, provider: TableProvider, store: JsonStore, plan: Plan, opts: ApplyOptions = {}): Promise<Revision[]> {
   if (plan.blockers.length > 0) throw new SyncBlockedError(plan.blockers.join("\n"));
+  if (plan.deletes.needsConfirm && opts.allowDeletes !== plan.deletes.count) {
+    throw new MassDeleteError(
+      `JSON ${plan.deletes.count}개 삭제 예정(기준 ${plan.deletes.limit}개 초과): 시트에서 행을 지운 게 맞으면 삭제 개수 ${plan.deletes.count}를 확인값으로 주세요` +
+        (opts.allowDeletes === undefined ? "" : ` (받은 값 ${opts.allowDeletes})`),
+    );
+  }
+  if (plan.clears.needsConfirm && opts.allowClears !== plan.clears.count) {
+    throw new MassClearError(
+      `채워진 칸 ${plan.clears.count}개를 비울 예정(기준 ${plan.clears.limit}개 초과): 의도한 게 맞으면 비우기 개수 ${plan.clears.count}를 확인값으로 주세요` +
+        (opts.allowClears === undefined ? "" : ` (받은 값 ${opts.allowClears})`),
+    );
+  }
   if ((await localFingerprint(store)) !== plan.fingerprint) throw new LocalChangedError("계획 이후 JSON 파일이나 동기화 기준이 바뀜");
   const now = parseTable(await provider.read(src.sheet), cfg.idColumn, cfg.headerRow);
   if (now.headers.join("\u0000") !== plan.headers.join("\u0000")) throw new SheetChangedError("시트 헤더가 계획 이후 바뀜");

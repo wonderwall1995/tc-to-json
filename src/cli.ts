@@ -1,7 +1,8 @@
-﻿import { readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { executionColumnsOf, loadConfig, selectSources, sourceLabel, type Config, type Source } from "./config.ts";
+import { BROKEN, checkRefs, loadCed, lookupRefs } from "./ced.ts";
 import { coverage } from "./coverage.ts";
 import { expand, type Fragments } from "./fragments.ts";
 import { parseContext } from "./context.ts";
@@ -11,18 +12,22 @@ import type { Fields } from "./model.ts";
 import type { TableProvider } from "./provider.ts";
 import { providers } from "./providers.ts";
 import { JsonStore, parseJson } from "./store.ts";
-import { applySync, duplicateIds, LocalChangedError, planSync, readFragments, SheetChangedError, SyncBlockedError, type Plan } from "./sync.ts";
+import { applySync, duplicateIds, LocalChangedError, MassClearError, MassDeleteError, planSync, readFragments, SheetChangedError, SyncBlockedError, type Plan } from "./sync.ts";
 
 const USAGE = `사용법: node src/cli.ts <명령> [--config tc-to-json.config.json] [--source <key>]
 
   init [--apply]           탭·헤더 준비(없는 탭 생성, 빈 헤더 채움, 빠진 열은 끝에 추가). 기존 열·데이터는 안 건드림
   set-header [--apply]     헤더 행 전체를 설정 columns 순서로 교체(데이터 행이 없을 때만)
   rename-column <옛> <새> [--apply]  시트 헤더 이름 하나 변경(데이터 유지, 다음 sync에서 JSON 키도 따라감)
-  sync [--apply]           시트와 JSON을 3-way 병합. 기본은 미리 보기, --apply로 반영
+  sync [--apply] [--allow-deletes N]  시트와 JSON을 3-way 병합. 기본은 미리 보기, --apply로 반영.
+                           JSON 삭제가 deleteGuard(기본 5)보다 많으면 삭제 개수 N을 그대로 줘야 반영
+             [--allow-clears N]  채워진 칸을 비우는 수가 clearGuard(기본 5)보다 많으면 비우기 개수 N을 그대로 줘야 반영
   coverage <축A> <축B>     로컬 JSON을 두 축으로 교차해 빈 칸(누락 후보)을 보여 줌
+  ced-check                맥락 열의 db·ced 참조를 ced/ 노트와 대조(없는 노트·CED에 없는 컬럼·보류 노트)
+  refs <컬럼|테이블|노트>   역조회: table.column·table·CED 키(또는 제품/키)에 걸린 TC(직접·노트 경유)
   show <ID>                TC 하나를 조각(@참조)을 펼쳐 보여 줌 (여러 source에 같은 ID면 <key>/<ID>)
   history <ID> [--rev N]   TC Revision 목록(바뀐 정의 필드), --rev로 한 Revision의 내용
-  serve [--port 4317]      로컬 대시보드(127.0.0.1): 행·JSON 보기, JSON 편집, Preview, 적용, 이력·restore
+  serve [--port 4317]      로컬 대시보드(127.0.0.1): 행·JSON 보기, JSON 편집, Preview, 적용, 이력·restore, 탭 등록·해제, 탭·헤더 준비
   restore <ID> --rev N [--apply]  JSON의 정의 필드를 Revision N으로 되돌림(실행 값 열은 유지). 시트는 다음 sync가 반영
 
   --source <key>           sources 중 하나만 대상으로(set-header·rename-column은 source가 여럿이면 필수)`;
@@ -49,6 +54,15 @@ function printPlan(plan: Plan): void {
   for (const [id, why] of plan.held) console.log(`보류 ${id}: ${why}`);
   for (const i of plan.issues) console.log(`주의 ${i}`);
   for (const b of plan.blockers) console.log(`차단 ${b}`);
+  if (plan.deletes.needsConfirm) {
+    console.log(`확인 필요 JSON ${plan.deletes.count}개 삭제 예정(기준 ${plan.deletes.limit}개 초과). 시트에서 지운 게 맞으면 --allow-deletes ${plan.deletes.count}`);
+  }
+  if (plan.clears.needsConfirm) {
+    console.log(`확인 필요 채워진 칸 ${plan.clears.count}개를 비울 예정(기준 ${plan.clears.limit}개 초과). 의도한 게 맞으면 --allow-clears ${plan.clears.count}`);
+    const byField = new Map<string, string[]>();
+    for (const c of plan.clears.cells) byField.set(`${c.side === "sheet" ? "시트" : "JSON"} ${c.field}`, [...(byField.get(`${c.side === "sheet" ? "시트" : "JSON"} ${c.field}`) ?? []), c.id]);
+    for (const [k, ids] of byField) console.log(`  ${k}: ${ids.length}개 (${ids.join(", ")})`);
+  }
 }
 
 /** Local JSON of every source. Records are named <key>/<ID> when there is more than one source. */
@@ -71,6 +85,8 @@ async function main(): Promise<number> {
       source: { type: "string" },
       rev: { type: "string" },
       port: { type: "string", default: "4317" },
+      "allow-deletes": { type: "string" },
+      "allow-clears": { type: "string" },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -166,15 +182,26 @@ async function main(): Promise<number> {
     for (const i of frag.issues) console.log(`주의 ${i}`);
 
     if (!values.apply) return preview();
+    const rawAllow = values["allow-deletes"] as string | undefined;
+    const allowDeletes = rawAllow === undefined ? undefined : Number(rawAllow);
+    if (allowDeletes !== undefined && !(Number.isInteger(allowDeletes) && allowDeletes >= 0)) throw new Error(`--allow-deletes ${rawAllow}: 0 이상 정수`);
+    const rawClears = values["allow-clears"] as string | undefined;
+    const allowClears = rawClears === undefined ? undefined : Number(rawClears);
+    if (allowClears !== undefined && !(Number.isInteger(allowClears) && allowClears >= 0)) throw new Error(`--allow-clears ${rawClears}: 0 이상 정수`);
     let code = 0;
     for (const { src, provider, store, plan } of planned) {
       const tag = multi ? `[${sourceLabel(src)}] ` : "";
       let revisions: Revision[];
       try {
-        revisions = await applySync(cfg, src, provider, store, plan);
+        revisions = await applySync(cfg, src, provider, store, plan, { allowDeletes, allowClears });
       } catch (e) {
         if (e instanceof SyncBlockedError) {
           console.error(`${tag}반영 중단, 아무것도 쓰지 않음: 차단 항목을 먼저 해결하세요.`);
+          code = 3;
+          continue;
+        }
+        if (e instanceof MassDeleteError || e instanceof MassClearError) {
+          console.error(`${tag}반영 중단, 아무것도 쓰지 않음: ${e.message}`);
           code = 3;
           continue;
         }
@@ -209,6 +236,45 @@ async function main(): Promise<number> {
     console.log(`빈 칸(누락 후보) ${cov.gaps.length}: ${cov.gaps.map(([x, y]) => `${x}×${y}`).join(", ")}`);
     if (cov.missingAxis.length) console.log(`축 값 없는 TC: ${cov.missingAxis.join(", ")}`);
     return 0;
+  }
+
+  if (cmd === "ced-check" || cmd === "refs") {
+    if (!cfg.contextColumn) throw new Error("설정 contextColumn이 없어 맥락 참조를 읽을 수 없음");
+    const cedDir = cfg.cedDir ?? "ced";
+    const index = await loadCed(cedDir);
+    for (const i of index.issues) console.log(`주의 CED: ${i}`);
+    const tcs = (await loadRecords(cfg)).filter((r) => !sourceKey || selectSources(cfg, sourceKey).includes(r.src)).map((r) => ({ name: r.name, fields: r.fields }));
+
+    if (cmd === "refs") {
+      const [query] = rest;
+      if (!query) {
+        console.log(USAGE);
+        return 1;
+      }
+      const r = lookupRefs(tcs, cfg.contextColumn, index, query);
+      const asLabel = { column: "컬럼", table: "테이블", note: "CED 노트" };
+      console.log(`"${query}" (${r.as.map((a) => asLabel[a]).join("·") || "알 수 없는 형식"})`);
+      for (const n of r.notes) console.log(`  노트 ${n.file} [${n.status || "상태 없음"}] appearsIn: ${n.appearsIn.join(", ") || "없음"}`);
+      const via = { db: "맥락 db", ced: "맥락 ced", "note-column": "노트의 컬럼을 db로", "column-note": "컬럼이 든 노트를 ced로" };
+      console.log(`걸린 TC ${new Set(r.hits.map((h) => h.tc)).size}개`);
+      for (const h of r.hits) console.log(`  ${h.tc}  ← ${via[h.via]} ${h.ref}`);
+      return 0;
+    }
+
+    const findings = checkRefs(tcs, cfg.contextColumn, index);
+    const label: Record<string, string> = {
+      "missing-note": "깨진 참조",
+      "bad-context": "맥락 오류",
+      "column-case": "대소문자",
+      "ambiguous-note": "모호",
+      "inactive-note": "확인 안 된 노트",
+      "column-not-in-ced": "CED에 없는 컬럼",
+    };
+    console.log(`TC ${tcs.length}개 · CED 노트 ${index.notes.length}개 (${cedDir})`);
+    for (const f of findings) console.log(`${BROKEN.has(f.kind) ? "오류" : "주의"} [${label[f.kind]}] ${f.tc}${f.ref ? ` "${f.ref}"` : ""}: ${f.detail}`);
+    const broken = findings.filter((f) => BROKEN.has(f.kind)).length;
+    console.log(`오류 ${broken} · 주의 ${findings.length - broken}`);
+    return broken > 0 ? 2 : 0;
   }
 
   if (cmd === "show") {
@@ -247,7 +313,7 @@ async function main(): Promise<number> {
     const port = Number(values.port);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port ${values.port as string}: 0~65535 정수`);
     const { createDashboard } = await import("./web/server.ts");
-    const dash = createDashboard(cfg, providerFor);
+    const dash = createDashboard(cfg, providerFor, { configPath: values.config as string });
     const bound = await dash.listen(port);
     console.log(`대시보드: http://127.0.0.1:${bound}/  (이 PC에서만 열림, Ctrl+C로 종료)`);
     console.log("시트는 Preview 버튼을 누를 때만 읽습니다. 같은 폴더에서 CLI sync를 동시에 돌리지 마세요.");

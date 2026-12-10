@@ -105,6 +105,7 @@ td.cell-out, .legend .cell-out { background: var(--out); }
 .banner { padding: 8px 12px; border-radius: 6px; margin-bottom: 8px; }
 .banner.warn { background: var(--held); color: var(--held-ink); }
 .banner.err { background: var(--conflict); color: var(--conflict-ink); }
+.banner .confirm-count { width: 80px; margin-left: 6px; }
 .banner.ok { background: var(--add); color: var(--add-ink); }
 .incoming { margin-bottom: 10px; }
 .issues { margin: 6px 0; padding-left: 18px; color: var(--held-ink); font-size: 13px; }

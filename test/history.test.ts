@@ -166,4 +166,8 @@ test("config executionColumns defaults to 결과 and is validated", () => {
   assert.deepEqual(parseConfig({ ...raw, executionColumns: [] }, "/").executionColumns, []);
   assert.throws(() => parseConfig({ ...raw, executionColumns: ["ID"] }, "/"), /ID 열/);
   assert.throws(() => parseConfig({ ...raw, executionColumns: "결과" }, "/"), /executionColumns/);
+  assert.equal(parseConfig(raw, "/").deleteGuard, 5);
+  assert.equal(parseConfig({ ...raw, deleteGuard: 0 }, "/").deleteGuard, 0);
+  assert.throws(() => parseConfig({ ...raw, deleteGuard: -1 }, "/"), /deleteGuard/);
+  assert.throws(() => parseConfig({ ...raw, deleteGuard: 1.5 }, "/"), /deleteGuard/);
 });

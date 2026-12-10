@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { Config, Source } from "../src/config.ts";
+import { parseConfig, type Config, type Source } from "../src/config.ts";
 import { buildPreview } from "../src/preview.ts";
 import { MemoryProvider } from "../src/provider.ts";
 import { JsonStore } from "../src/store.ts";
-import { applySync, LocalChangedError, planSync } from "../src/sync.ts";
+import { applySync, LocalChangedError, MassDeleteError, planSync } from "../src/sync.ts";
 import { createDashboard } from "../src/web/server.ts";
 
 async function setup(values: string[][]) {
@@ -87,7 +87,7 @@ function call(port: number, method: string, path: string, opts: { token?: string
           host: opts.host ?? `127.0.0.1:${port}`,
           ...(opts.token ? { "x-tc2j-token": opts.token } : {}),
           ...(opts.origin ? { origin: opts.origin } : {}),
-          ...(body ? { "content-type": "application/json" } : {}),
+          ...(body ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : {}),
         },
       },
       (res) => {
@@ -169,6 +169,126 @@ test("dashboard: guarded API, edit → preview → apply → history → restore
     const list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
     assert.deepEqual(list.data.tcs.map((x: any) => [x.id, x.fields.동작, x.revision?.rev ?? null]), [["T1", "원래", 3], ["T2", "새것", null]]);
     assert.equal((await call(port, "GET", "/api/sources/9/tcs", { token: tok })).status, 404);
+  } finally {
+    dash.server.close();
+    await t.cleanup();
+  }
+});
+
+test("deleting more JSON than deleteGuard needs the exact count, in sync and in the dashboard", async () => {
+  const rows = [["ID", "동작", "결과"], ...Array.from({ length: 5 }, (_, i) => [`T${i + 1}`, `a${i}`, ""])];
+  const t = await setup(rows);
+  t.cfg.deleteGuard = 2;
+  const dash = createDashboard(t.cfg, async () => t.provider);
+  const port = await dash.listen(0);
+  const tok = dash.token;
+  try {
+    await t.sync();
+    const sheet = t.provider.sheets.get("TC") as string[][];
+    sheet.splice(1, 3); // T1..T3 gone from the sheet
+
+    const plan = await planSync(t.cfg, t.src, t.provider, t.store);
+    assert.deepEqual(plan.deletes, { count: 3, limit: 2, needsConfirm: true });
+    await assert.rejects(applySync(t.cfg, t.src, t.provider, t.store, plan), MassDeleteError);
+    await assert.rejects(applySync(t.cfg, t.src, t.provider, t.store, plan, { allowDeletes: 2 }), /받은 값 2/);
+    assert.equal((await t.store.readAll()).records.size, 5);
+
+    const pv = await call(port, "POST", "/api/sources/0/preview", { token: tok });
+    assert.equal(pv.data.deletes.needsConfirm, true);
+    assert.equal((await call(port, "POST", "/api/sources/0/apply", { token: tok, body: { planId: pv.data.planId } })).status, 409);
+    // The plan survives a missing count, so the owner can confirm and retry.
+    const ok = await call(port, "POST", "/api/sources/0/apply", { token: tok, body: { planId: pv.data.planId, allowDeletes: 3 } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual([...(await t.store.readAll()).records.keys()], ["T4", "T5"]);
+    assert.deepEqual(ok.data.revisions.map((r: any) => [r.id, r.kind]), [["T1", "deleted"], ["T2", "deleted"], ["T3", "deleted"]]);
+
+    // At or under the guard nothing is asked.
+    sheet.splice(1, 1);
+    const small = await planSync(t.cfg, t.src, t.provider, t.store);
+    assert.equal(small.deletes.needsConfirm, false);
+    await applySync(t.cfg, t.src, t.provider, t.store, small);
+  } finally {
+    dash.server.close();
+    await t.cleanup();
+  }
+});
+
+test("dashboard: register and unregister tabs in the config file, then prepare tabs and headers", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tc2j-dash2-"));
+  try {
+    const configPath = join(dir, "c.json");
+    const raw = { provider: { type: "file", path: "sheet.json" }, idColumn: "ID", columns: ["ID", "동작"], sources: [{ key: "a", sheet: "A" }], memo: "keep me" };
+    await writeFile(configPath, JSON.stringify(raw));
+    const provider = new MemoryProvider({ A: [["ID"], ["T1"]] });
+    const cfg = parseConfig(raw, dir);
+    const dash = createDashboard(cfg, async () => provider, { configPath });
+    const port = await dash.listen(0);
+    const tok = dash.token;
+    try {
+      assert.equal((await call(port, "GET", "/api/state", { token: tok })).data.configEditable, true);
+      // Bad entries are refused by the config parser and nothing is written.
+      assert.equal((await call(port, "POST", "/api/sources", { token: tok, body: { key: "a", sheet: "B" } })).status, 400);
+      assert.equal((await call(port, "POST", "/api/sources", { token: tok, body: { key: "b/x", sheet: "B" } })).status, 400);
+      const add = await call(port, "POST", "/api/sources", { token: tok, body: { key: "b", sheet: "B" } });
+      assert.equal(add.status, 200);
+      const saved = JSON.parse(await readFile(configPath, "utf8"));
+      assert.deepEqual(saved.sources, [{ key: "a", sheet: "A" }, { key: "b", sheet: "B" }]);
+      assert.equal(saved.memo, "keep me");
+      assert.deepEqual((await call(port, "GET", "/api/state", { token: tok })).data.sources.map((s: any) => s.key), ["a", "b"]);
+
+      // init: preview, a change in between is refused, then apply.
+      let pv = await call(port, "POST", "/api/init", { token: tok, body: {} });
+      assert.deepEqual(pv.data.tabs.map((x: any) => [x.sheet, x.create, x.added]), [["A", false, ["동작"]], ["B", true, ["ID", "동작"]]]);
+      provider.sheets.get("A")![0]!.push("남의 열");
+      assert.equal((await call(port, "POST", "/api/init", { token: tok, body: { apply: true, planId: pv.data.planId } })).status, 409);
+      assert.equal(provider.sheets.has("B"), false);
+      pv = await call(port, "POST", "/api/init", { token: tok, body: {} });
+      assert.equal((await call(port, "POST", "/api/init", { token: tok, body: { apply: true, planId: pv.data.planId } })).status, 200);
+      assert.deepEqual(provider.sheets.get("A")![0], ["ID", "남의 열", "동작"]);
+      assert.deepEqual(provider.sheets.get("B")![0], ["ID", "동작"]);
+      assert.deepEqual(provider.sheets.get("A")![1], ["T1"]);
+
+      // Unregister needs the matching key; the last tab stays.
+      assert.equal((await call(port, "DELETE", "/api/sources/0", { token: tok, body: { key: "b" } })).status, 409);
+      assert.equal((await call(port, "DELETE", "/api/sources/0", { token: tok, body: { key: "a" } })).status, 200);
+      assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).sources, [{ key: "b", sheet: "B" }]);
+      assert.equal((await call(port, "DELETE", "/api/sources/0", { token: tok, body: { key: "b" } })).status, 409);
+    } finally {
+      dash.server.close();
+    }
+    // Without a config path, or with a single "sheet" config, registering is refused.
+    const single = { provider: { type: "file", path: "sheet.json" }, idColumn: "ID", sheet: "A" };
+    await writeFile(configPath, JSON.stringify(single));
+    for (const opts of [{}, { configPath }]) {
+      const d = createDashboard(parseConfig(single, dir), async () => provider, opts);
+      const p = await d.listen(0);
+      try {
+        assert.equal((await call(p, "POST", "/api/sources", { token: d.token, body: { key: "b", sheet: "B" } })).status, 409);
+      } finally {
+        d.server.close();
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("dashboard apply needs the cleared-cell count past clearGuard", async () => {
+  const rows = [["ID", "동작", "비고"], ...Array.from({ length: 3 }, (_, i) => [`T${i + 1}`, `a${i}`, `n${i}`])];
+  const t = await setup(rows);
+  t.cfg.clearGuard = 1;
+  const dash = createDashboard(t.cfg, async () => t.provider);
+  const port = await dash.listen(0);
+  const tok = dash.token;
+  try {
+    await t.sync();
+    const sheet = t.provider.sheets.get("TC") as string[][];
+    for (let r = 1; r <= 3; r++) sheet[r]![2] = "";
+    const pv = await call(port, "POST", "/api/sources/0/preview", { token: tok });
+    assert.deepEqual([pv.data.clears.count, pv.data.clears.needsConfirm], [3, true]);
+    assert.equal((await call(port, "POST", "/api/sources/0/apply", { token: tok, body: { planId: pv.data.planId, allowClears: 2 } })).status, 409);
+    assert.equal((await call(port, "POST", "/api/sources/0/apply", { token: tok, body: { planId: pv.data.planId, allowClears: 3 } })).status, 200);
+    assert.equal((await t.store.readAll()).records.get("T1")?.비고, "");
   } finally {
     dash.server.close();
     await t.cleanup();

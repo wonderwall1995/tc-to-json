@@ -42,6 +42,10 @@ export interface Preview {
   blockers: string[];
   /** Columns the config expects but the sheet lacks, and sheet columns the config does not know. */
   header: { missing: string[]; unknown: string[] };
+  /** JSON deletions and whether they exceed deleteGuard (apply then needs the count). */
+  deletes: Plan["deletes"];
+  /** Filled cells emptied and whether they exceed clearGuard (apply then needs the count). */
+  clears: Plan["clears"];
   counts: { sheetUpdate: number; sheetAdd: number; jsonWrite: number; jsonDelete: number; deleteRequested: number; conflicts: number; held: number };
 }
 
@@ -105,6 +109,8 @@ export function buildPreview(plan: Plan, configColumns: string[]): Preview {
     issues: plan.issues,
     blockers: plan.blockers,
     header: { missing: configColumns.filter((c) => !headers.includes(c)), unknown: headers.filter((h) => !configColumns.includes(h)) },
+    deletes: plan.deletes,
+    clears: plan.clears,
     counts: {
       sheetUpdate: m.sheetUpdate.length,
       sheetAdd: m.sheetAdd.length,

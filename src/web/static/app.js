@@ -51,8 +51,8 @@ function say(text, kind = "") {
 async function guard(label, fn) {
   try {
     say(`${label}…`);
-    await fn();
-    say(`${label} 완료`, "ok");
+    const note = await fn();
+    say(typeof note === "string" ? `${label} 완료: ${note}` : `${label} 완료`, "ok");
   } catch (e) {
     say(`${label} 실패: ${e.message}`, "err");
   }
@@ -302,7 +302,16 @@ function renderPreview() {
   const stale = S.stale.has(S.source);
   const c = p.counts;
   const nothing = c.sheetUpdate + c.sheetAdd + c.jsonWrite + c.jsonDelete === 0;
-  applyBtn.disabled = stale || p.blockers.length > 0 || nothing;
+  const mustConfirm = p.deletes.needsConfirm;
+  const confirmInput = h("input", { type: "number", min: 0, class: "confirm-count", placeholder: String(p.deletes.count) });
+  const mustConfirmClears = p.clears.needsConfirm;
+  const clearInput = h("input", { type: "number", min: 0, class: "confirm-clears", placeholder: String(p.clears.count) });
+  const canApply = () => !stale && p.blockers.length === 0 && !nothing
+    && (!mustConfirm || Number(confirmInput.value) === p.deletes.count)
+    && (!mustConfirmClears || Number(clearInput.value) === p.clears.count);
+  confirmInput.addEventListener("input", () => { applyBtn.disabled = !canApply(); });
+  clearInput.addEventListener("input", () => { applyBtn.disabled = !canApply(); });
+  applyBtn.disabled = !canApply();
   const onlyChanged = h("input", { type: "checkbox", checked: true });
   const grid = h("div", { class: "table-wrap" });
   const drawGrid = () => fill(grid, previewGrid(p, onlyChanged.checked));
@@ -312,6 +321,22 @@ function renderPreview() {
   fill(box,
     stale ? h("div", { class: "banner warn" }, "Preview 이후 JSON이 바뀌었습니다. 적용하려면 다시 Preview하세요.") : null,
     p.blockers.length ? h("div", { class: "banner err" }, h("strong", {}, "차단: "), p.blockers.join(" / ")) : null,
+    mustConfirm ? h("div", { class: "banner err" },
+      h("strong", {}, `대량 삭제 확인: `),
+      `JSON ${p.deletes.count}개가 삭제됩니다(시트에서 행이 사라짐, 기준 ${p.deletes.limit}개 초과). 아래 "들어온 변경"에서 대상을 확인하고, 맞으면 개수를 입력하세요 `,
+      confirmInput,
+      h("div", { class: "muted" }, "지운 TC는 이력에서 되살릴 수 있습니다. 기준은 설정 deleteGuard."),
+    ) : null,
+    mustConfirmClears ? h("div", { class: "banner err" },
+      h("strong", {}, "대량 비우기 확인: "),
+      `채워진 칸 ${p.clears.count}개가 빈 칸이 됩니다(기준 ${p.clears.limit}개 초과). 대상을 확인하고, 맞으면 개수를 입력하세요 `,
+      clearInput,
+      h("table", { class: "grid diff" },
+        h("thead", {}, h("tr", {}, h("th", {}, "TC"), h("th", {}, "필드"), h("th", {}, "비워지는 곳"), h("th", {}, "지금 값"))),
+        h("tbody", {}, p.clears.cells.map((c) => h("tr", {}, h("td", {}, c.id), h("td", {}, c.field), h("td", {}, c.side === "sheet" ? "시트(JSON에서 비움)" : "JSON(시트에서 비움)"), h("td", { class: "before" }, c.before)))),
+      ),
+      h("div", { class: "muted" }, "실행 값 열과 열 이름 변경으로 옮겨진 값은 세지 않습니다. 기준은 설정 clearGuard."),
+    ) : null,
     h("div", { class: "chips" },
       chip("시트 수정", c.sheetUpdate, "st-update"), chip("시트 추가", c.sheetAdd, "st-add"), chip("JSON으로 들어옴", c.jsonWrite, "st-in"),
       chip("JSON 삭제", c.jsonDelete, "st-del"), chip("시트 행 삭제 필요", c.deleteRequested, "st-del"), chip("충돌", c.conflicts, "st-conflict"), chip("보류", c.held, "st-held"),
@@ -360,26 +385,100 @@ function previewGrid(p, onlyChanged) {
 // ---------- sources ----------
 function renderSources() {
   const box = $("sources");
+  const st = S.state;
+  const initBox = h("div", { id: "init-result" });
   fill(box,
-    h("p", { class: "muted" }, `공급자: ${S.state.provider === "sheets" ? "Google Sheets" : "로컬 파일(시험용)"} · ID 열 "${S.state.idColumn}" · 축 ${S.state.axes.join(", ") || "없음"} · 실행 값 열 ${S.state.executionColumns.join(", ") || "없음"}`),
-    ...S.state.sources.map((s) => {
+    h("p", { class: "muted" }, `공급자: ${st.provider === "sheets" ? "Google Sheets" : "로컬 파일(시험용)"} · ID 열 "${st.idColumn}" · 축 ${st.axes.join(", ") || "없음"} · 실행 값 열 ${st.executionColumns.join(", ") || "없음"} · 삭제 확인 기준 ${st.deleteGuard} · 비우기 확인 기준 ${st.clearGuard}`),
+    ...st.sources.map((s) => {
       const p = S.preview.get(s.index);
       return h("div", { class: "card" },
         h("div", { class: "card-head" }, h("strong", {}, s.label), h("span", { class: "muted" }, ` 탭 "${s.sheet}"${s.spreadsheetId ? ` · 파일 ${s.spreadsheetId}` : " · 기본 파일"}`)),
         h("div", {}, `JSON TC ${s.tcCount}개 · 마지막 적용 ${s.syncedAt ? new Date(s.syncedAt).toLocaleString() : "없음"}`),
         p
           ? h("div", {}, "헤더: ",
-              p.header.missing.length ? h("span", { class: "warn" }, `설정에 있으나 시트에 없는 열 ${p.header.missing.join(", ")} (CLI init으로 추가)`) : h("span", { class: "ok" }, "설정 열 모두 있음"),
+              p.header.missing.length ? h("span", { class: "warn" }, `설정에 있으나 시트에 없는 열 ${p.header.missing.join(", ")} (아래 '탭·헤더 준비'로 추가)`) : h("span", { class: "ok" }, "설정 열 모두 있음"),
               p.header.unknown.length ? h("span", { class: "muted" }, ` · 설정에 없는 시트 열 ${p.header.unknown.join(", ")}`) : null)
-          : h("div", { class: "muted" }, "헤더 상태는 이 탭을 Preview하면 보입니다."),
+          : h("div", { class: "muted" }, "헤더 상태는 이 탭을 Preview하거나 '탭·헤더 준비'를 미리 보면 보입니다."),
         s.issues.length ? h("ul", { class: "issues" }, s.issues.map((i) => h("li", {}, i))) : null,
-        h("div", { class: "toolbar" }, h("button", { onclick: () => { switchSource(s.index); showView("rows"); } }, "행 보기"), h("button", { onclick: () => { switchSource(s.index); showView("preview"); } }, "Preview로")),
+        h("div", { class: "toolbar" },
+          h("button", { onclick: () => { switchSource(s.index); showView("rows"); } }, "행 보기"),
+          h("button", { onclick: () => { switchSource(s.index); showView("preview"); } }, "Preview로"),
+          st.configEditable && s.key !== "" && st.sources.length > 1 ? h("button", { class: "danger", onclick: () => removeSource(s) }, "등록 해제") : null,
+        ),
       );
     }),
-    h("p", { class: "muted" }, "탭 추가·헤더 준비는 아직 CLI(init)로 합니다. 다음 단계에서 이 화면에 붙입니다."),
+    h("h3", {}, "탭·헤더 준비 (init)"),
+    h("p", { class: "muted" }, `없는 탭을 만들고, 빈 헤더를 채우고, 설정 columns 중 빠진 열을 끝에 붙입니다${st.fragmentSheet ? ` (조각 탭 "${st.fragmentSheet}" 포함)` : ""}. 기존 열 이름·순서·데이터 행은 건드리지 않습니다.`),
+    h("div", { class: "toolbar" }, h("button", { class: "primary", onclick: () => initPreview(initBox) }, "시트 읽고 미리 보기")),
+    initBox,
+    h("h3", {}, "탭 등록"),
+    addSourceForm(),
   );
 }
 
+async function initPreview(box) {
+  await guard("탭·헤더 미리 보기", async () => {
+    const r = await api("POST", "/init", {});
+    const what = (t) => t.refused ? h("span", { class: "warn" }, `건드리지 않음: ${t.refused}`)
+      : t.create ? `탭 생성 + 헤더 ${t.added.join(" | ")}`
+      : t.added.length === 0 ? h("span", { class: "muted" }, "변경 없음")
+      : t.existing.length === 0 ? `빈 헤더 채움 ${t.added.join(" | ")}`
+      : `끝에 열 추가 ${t.added.join(" | ")}`;
+    fill(box,
+      h("table", { class: "grid" },
+        h("thead", {}, h("tr", {}, h("th", {}, "파일"), h("th", {}, "탭"), h("th", {}, "할 일"))),
+        h("tbody", {}, r.tabs.map((t) => h("tr", {}, h("td", { class: "muted" }, t.spreadsheetId ?? "기본"), h("td", {}, t.sheet), h("td", {}, what(t))))),
+      ),
+      r.changes === 0 ? h("p", { class: "muted" }, "바꿀 것이 없습니다.") : h("div", { class: "toolbar" }, h("button", { class: "danger", onclick: () => {
+        if (!confirm(`시트 ${r.changes}개 탭의 탭·헤더를 바꿀까요? 데이터 행은 건드리지 않습니다.`)) return;
+        guard("탭·헤더 준비", async () => {
+          await api("POST", "/init", { apply: true, planId: r.planId });
+          S.preview.clear();
+          S.stale.clear();
+          fill(box, h("div", { class: "banner ok" }, "반영했습니다. 각 탭을 다시 Preview하세요."));
+        });
+      } }, "시트에 반영")),
+    );
+  });
+}
+
+function addSourceForm() {
+  const st = S.state;
+  if (!st.configEditable) return h("p", { class: "muted" }, "설정 파일 경로 없이 시작되어 등록할 수 없습니다(CLI serve로 시작하세요).");
+  if (st.sources.length === 1 && st.sources[0].key === "") {
+    return h("p", { class: "muted" }, '설정이 단일 "sheet" 형식입니다. 탭을 여럿 두려면 설정을 "sources"로 바꾸고 기존 data 폴더를 옮겨야 합니다(README "여러 시트").');
+  }
+  const key = h("input", { placeholder: "key (폴더 이름: 글자·숫자·_·-)" });
+  const sheet = h("input", { placeholder: "탭 이름" });
+  const file = h("input", { placeholder: "스프레드시트 ID (비우면 기본 파일)" });
+  const form = h("form", { class: "toolbar", onsubmit: (e) => {
+    e.preventDefault();
+    guard("탭 등록", async () => {
+      await api("POST", "/sources", { key: key.value.trim(), sheet: sheet.value.trim(), spreadsheetId: file.value.trim() });
+      S.preview.clear();
+      S.stale.clear();
+      await loadState();
+      renderSources();
+      return "시트에 탭이 없으면 '탭·헤더 준비'로 만드세요";
+    });
+  } }, key, sheet, st.provider === "sheets" ? file : null, h("button", { type: "submit", class: "primary" }, "등록"));
+  return h("div", {}, form, h("p", { class: "muted" }, "설정 파일의 sources에 한 줄을 더합니다. 열 구성·축은 다른 탭과 같이 씁니다."));
+}
+
+function removeSource(s) {
+  if (!confirm(`"${s.label}" 탭을 설정에서 뺄까요? 시트와 JSON·이력 파일은 지우지 않습니다.`)) return;
+  guard("등록 해제", async () => {
+    const r = await api("DELETE", `/sources/${s.index}`, { key: s.key });
+    S.preview.clear();
+    S.stale.clear();
+    S.source = 0;
+    S.selected = null;
+    await loadState();
+    await loadTcs();
+    renderSources();
+    return r.note;
+  });
+}
 async function switchSource(i) {
   S.source = Number(i);
   S.selected = null;
@@ -417,10 +516,14 @@ $("apply").addEventListener("click", () => {
   const c = p.counts;
   if (!confirm(`적용할까요?\n시트 수정 ${c.sheetUpdate} · 시트 추가 ${c.sheetAdd} · JSON 쓰기 ${c.jsonWrite} · JSON 삭제 ${c.jsonDelete}\n충돌·보류 TC는 손대지 않습니다.`)) return;
   guard("적용", async () => {
-    const r = await api("POST", `${src()}/apply`, { planId: p.planId });
+    const confirmEl = document.querySelector(".confirm-count");
+    const allowDeletes = p.deletes.needsConfirm && confirmEl ? Number(confirmEl.value) : undefined;
+    const clearEl = document.querySelector(".confirm-clears");
+    const allowClears = p.clears.needsConfirm && clearEl ? Number(clearEl.value) : undefined;
+    const r = await api("POST", `${src()}/apply`, { planId: p.planId, allowDeletes, allowClears });
     S.preview.delete(S.source);
     fill($("preview"),
-      h("div", { class: "banner ok" }, `적용 완료. 새 Revision ${r.revisions.length}개${r.revisions.length ? `: ${r.revisions.map((x) => `${x.id} r${x.rev}`).join(", ")}` : ""}${r.conflicts || r.held ? ` · 충돌 ${r.conflicts}, 보류 ${r.held}은 그대로` : ""}`),
+      h("div", { class: "banner ok" }, `적용 완료. 새 Revision ${r.revisions.length}개${r.revisions.length ? `: ${r.revisions.map((x) => `${x.id} r${x.rev}${x.kind === "deleted" ? " 삭제" : ""}`).join(", ")}` : ""}${r.conflicts || r.held ? ` · 충돌 ${r.conflicts}, 보류 ${r.held}은 그대로` : ""}`),
     );
     $("apply").disabled = true;
     await loadState();

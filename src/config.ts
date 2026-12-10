@@ -34,10 +34,28 @@ export interface Config {
   dataDir: string;
   /** Columns holding run results, not the TC definition (see history.ts). Undefined means ["결과"]. */
   executionColumns?: string[];
+  /** More JSON deletions than this in one sync need an explicit count to apply. Undefined means 5. */
+  deleteGuard?: number;
+  /** More filled cells emptied in one sync than this need an explicit count to apply. Undefined means 5. */
+  clearGuard?: number;
+  /** Folder of copied CED product folders. Undefined means <config folder>/ced. */
+  cedDir?: string;
 }
 
 /** Columns that hold run results, not the TC definition, when the config names none. */
 export const DEFAULT_EXECUTION_COLUMNS = ["결과"];
+
+export const DEFAULT_DELETE_GUARD = 5;
+
+export function deleteGuardOf(cfg: Config): number {
+  return cfg.deleteGuard ?? DEFAULT_DELETE_GUARD;
+}
+
+export const DEFAULT_CLEAR_GUARD = 5;
+
+export function clearGuardOf(cfg: Config): number {
+  return cfg.clearGuard ?? DEFAULT_CLEAR_GUARD;
+}
 
 export function executionColumnsOf(cfg: Config): string[] {
   return cfg.executionColumns ?? DEFAULT_EXECUTION_COLUMNS;
@@ -92,6 +110,12 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     throw new Error("설정 executionColumns: 비어 있지 않은 문자열 배열");
   }
   if (executionColumns.includes(idColumn)) throw new Error(`설정 executionColumns: ID 열 "${idColumn}"은 넣을 수 없음`);
+  const deleteGuard = o.deleteGuard ?? DEFAULT_DELETE_GUARD;
+  if (typeof deleteGuard !== "number" || !Number.isInteger(deleteGuard) || deleteGuard < 0) throw new Error("설정 deleteGuard: 0 이상 정수(0이면 모든 삭제를 확인)");
+  const clearGuard = o.clearGuard ?? DEFAULT_CLEAR_GUARD;
+  if (typeof clearGuard !== "number" || !Number.isInteger(clearGuard) || clearGuard < 0) throw new Error("설정 clearGuard: 0 이상 정수(0이면 모든 비우기를 확인)");
+  if (o.cedDir !== undefined && (typeof o.cedDir !== "string" || o.cedDir.trim() === "")) throw new Error("설정 cedDir: 비어 있지 않은 문자열");
+  const cedDir = resolve(baseDir, typeof o.cedDir === "string" ? o.cedDir : "ced");
   const dataDir = resolve(baseDir, typeof o.dataDir === "string" ? o.dataDir : "data");
   const fragmentSheet = typeof o.fragmentSheet === "string" && o.fragmentSheet !== "" ? o.fragmentSheet : undefined;
 
@@ -106,6 +130,9 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     fragmentSheet,
     dataDir,
     executionColumns: executionColumns as string[],
+    deleteGuard,
+    clearGuard,
+    cedDir,
   };
 }
 

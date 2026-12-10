@@ -1,16 +1,18 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { join } from "node:path";
-import { executionColumnsOf, sourceLabel, type Config, type Source } from "../config.ts";
+import { dirname, join, resolve } from "node:path";
+import { clearGuardOf, deleteGuardOf, executionColumnsOf, parseConfig, sourceLabel, type Config, type Source } from "../config.ts";
 import { parseContext } from "../context.ts";
 import { expand, type Fragments } from "../fragments.ts";
 import { applyRestore, changedFields, HistoryStore, planRestore } from "../history.ts";
+import { applyInit, planInit, type TabPlan } from "../init.ts";
+import type { TableProvider } from "../provider.ts";
 import type { Fields } from "../model.ts";
 import { buildPreview } from "../preview.ts";
 import type { ProviderFor } from "../providers.ts";
 import { JsonStore, parseJson } from "../store.ts";
-import { applySync, LocalChangedError, planSync, readFragments, SheetChangedError, SyncBlockedError, type Plan } from "../sync.ts";
+import { applySync, LocalChangedError, MassClearError, MassDeleteError, planSync, readFragments, SheetChangedError, SyncBlockedError, type Plan } from "../sync.ts";
 
 const STATIC_DIR = join(import.meta.dirname, "static");
 const STATIC: Record<string, string> = {
@@ -44,10 +46,54 @@ export interface Dashboard {
  * Listens on 127.0.0.1 only. Every API call needs the per-run token and a
  * local Host header, so other web pages and rebinding DNS names cannot drive it.
  */
-export function createDashboard(cfg: Config, providerFor: ProviderFor): Dashboard {
+export interface DashboardOptions {
+  /** Config file the dashboard may edit to add or remove sources. Without it, source management is off. */
+  configPath?: string;
+}
+
+export function createDashboard(initial: Config, providerFor: ProviderFor, opts: DashboardOptions = {}): Dashboard {
   const token = randomBytes(24).toString("hex");
   const plans = new Map<number, { planId: string; plan: Plan }>();
+  let initPlan: { planId: string; snapshot: string } | undefined;
+  let cfg = initial;
   let port = 0;
+  const configPath = opts.configPath ? resolve(opts.configPath) : undefined;
+
+  /** Raw config JSON, for edits that keep every other key as the owner wrote it. */
+  async function readRawConfig(): Promise<Record<string, unknown>> {
+    if (!configPath) throw new HttpError(409, "설정 파일 경로 없이 시작됨: 탭 등록은 CLI serve --config로 시작했을 때만");
+    const raw = parseJson(await readFile(configPath, "utf8"));
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new HttpError(409, "설정 파일이 JSON 객체가 아님");
+    return raw as Record<string, unknown>;
+  }
+
+  /** Validate, write the config file, and switch to it. Plans made under the old config are dropped (indexes shift). */
+  async function saveConfig(raw: Record<string, unknown>): Promise<void> {
+    let next: Config;
+    try {
+      next = parseConfig(raw, dirname(configPath!));
+    } catch (e) {
+      throw new HttpError(400, (e as Error).message);
+    }
+    const tmp = `${configPath}.tmp-${process.pid}`;
+    await writeFile(tmp, JSON.stringify(raw, null, 2) + "\n", "utf8");
+    await rename(tmp, configPath!);
+    cfg = next;
+    plans.clear();
+    initPlan = undefined;
+  }
+
+  /** Tabs to prepare, grouped by spreadsheet like CLI init; the fragment tab belongs to the default spreadsheet. */
+  async function planAllInit(): Promise<Array<{ spreadsheetId: string | null; provider: TableProvider; plans: TabPlan[] }>> {
+    const groups = new Map<string, Source[]>([["", []]]);
+    for (const s of cfg.sources) groups.set(s.spreadsheetId ?? "", [...(groups.get(s.spreadsheetId ?? "") ?? []), s]);
+    const out = [];
+    for (const [id, sources] of groups) {
+      const provider = await providerFor(id || undefined);
+      out.push({ spreadsheetId: id || null, provider, plans: await planInit(cfg, provider, sources, id === "") });
+    }
+    return out;
+  }
 
   const source = (i: string): { src: Source; index: number } => {
     const index = Number(i);
@@ -81,6 +127,10 @@ export function createDashboard(cfg: Config, providerFor: ProviderFor): Dashboar
     }
     return {
       provider: cfg.provider.type,
+      configEditable: configPath !== undefined,
+      fragmentSheet: cfg.fragmentSheet ?? null,
+      deleteGuard: deleteGuardOf(cfg),
+      clearGuard: clearGuardOf(cfg),
       idColumn: cfg.idColumn,
       columns: cfg.columns,
       axes: cfg.axes,
@@ -138,12 +188,57 @@ export function createDashboard(cfg: Config, providerFor: ProviderFor): Dashboar
     const method = req.method ?? "GET";
     // /api/state
     if (parts.length === 2 && parts[1] === "state" && method === "GET") return state();
+    // /api/init: preview (no body.apply) or apply the previewed tab/header plan.
+    if (parts.length === 2 && parts[1] === "init" && method === "POST") {
+      const body = (await readBody(req)) as { apply?: unknown; planId?: unknown };
+      const groups = await planAllInit();
+      const tabs = groups.flatMap((g) => g.plans.map((p) => ({ spreadsheetId: g.spreadsheetId, sheet: p.sheet, create: p.create, added: p.added, existing: p.existing, refused: p.refused ?? null })));
+      const snapshot = JSON.stringify(groups.map((g) => [g.spreadsheetId, g.plans]));
+      if (body.apply !== true) {
+        initPlan = { planId: randomUUID(), snapshot };
+        return { planId: initPlan.planId, tabs, changes: tabs.filter((x) => !x.refused && x.added.length > 0).length };
+      }
+      if (!initPlan || initPlan.planId !== body.planId) throw new HttpError(409, "이 미리 보기는 최신이 아님: 다시 미리 보기하세요");
+      if (initPlan.snapshot !== snapshot) {
+        initPlan = undefined;
+        throw new HttpError(409, "미리 보기 이후 시트의 탭·헤더가 바뀜: 아무것도 쓰지 않음. 다시 미리 보기하세요");
+      }
+      initPlan = undefined;
+      for (const g of groups) await applyInit(g.provider, g.plans);
+      return { applied: true, tabs };
+    }
+    // /api/sources: register a tab (config edit only; the tab itself is made by init).
+    if (parts.length === 2 && parts[1] === "sources" && method === "POST") {
+      const body = (await readBody(req)) as { key?: unknown; sheet?: unknown; spreadsheetId?: unknown };
+      const raw = await readRawConfig();
+      if (raw.sources === undefined) {
+        throw new HttpError(409, '설정이 단일 "sheet" 형식: 탭을 여럿 두려면 설정을 "sources"로 바꾸고 기존 data/tcs·.sync·history를 data/sources/<key>/로 옮겨야 함(직접, README 참고)');
+      }
+      if (!Array.isArray(raw.sources)) throw new HttpError(409, "설정 sources가 배열이 아님");
+      const entry: Record<string, unknown> = { key: body.key, sheet: body.sheet };
+      if (typeof body.spreadsheetId === "string" && body.spreadsheetId.trim() !== "") entry.spreadsheetId = body.spreadsheetId.trim();
+      await saveConfig({ ...raw, sources: [...raw.sources, entry] });
+      return { ok: true, index: cfg.sources.length - 1, note: "설정에 등록함. 시트에 탭이 없으면 '탭·헤더 준비'로 만드세요" };
+    }
     if (parts[1] !== "sources" || parts[2] === undefined) throw new HttpError(404, "없는 API");
     const { src, index } = source(parts[2]);
     const store = new JsonStore(src.dataDir);
     const history = new HistoryStore(src.dataDir);
     const exec = executionColumnsOf(cfg);
     const rest = parts.slice(3);
+
+    // DELETE /api/sources/:i {key}: unregister from the config. JSON, base and history stay on disk.
+    if (rest.length === 0 && method === "DELETE") {
+      const body = (await readBody(req)) as { key?: unknown };
+      if (body.key !== src.key) throw new HttpError(409, "탭 목록이 바뀜: 새로 고친 뒤 다시 하세요");
+      const raw = await readRawConfig();
+      if (!Array.isArray(raw.sources)) throw new HttpError(409, '설정이 단일 "sheet" 형식: 하나뿐인 탭은 해제할 수 없음');
+      if (raw.sources.length <= 1) throw new HttpError(409, "마지막 탭은 해제할 수 없음");
+      const kept = raw.sources.filter((s) => !(typeof s === "object" && s !== null && (s as { key?: unknown }).key === src.key));
+      if (kept.length !== raw.sources.length - 1) throw new HttpError(409, `설정에서 key "${src.key}"를 하나로 찾지 못함`);
+      await saveConfig({ ...raw, sources: kept });
+      return { ok: true, kept: src.dataDir, note: `설정에서만 뺌. JSON·이력은 ${src.dataDir}에 남아 있음(다시 등록하면 이어서 씀)` };
+    }
 
     if (rest.length === 1 && rest[0] === "tcs" && method === "GET") return listTcs(src);
     if (rest.length === 1 && rest[0] === "tcs" && method === "POST") {
@@ -202,18 +297,27 @@ export function createDashboard(cfg: Config, providerFor: ProviderFor): Dashboar
       return { planId, label: sourceLabel(src), sheet: src.sheet, ...buildPreview(plan, cfg.columns) };
     }
     if (rest.length === 1 && rest[0] === "apply" && method === "POST") {
-      const body = (await readBody(req)) as { planId?: unknown };
+      const body = (await readBody(req)) as { planId?: unknown; allowDeletes?: unknown; allowClears?: unknown };
       const held = plans.get(index);
       if (!held || held.planId !== body.planId) throw new HttpError(409, "이 Preview는 최신이 아님: 다시 Preview하세요");
+      const allowDeletes = typeof body.allowDeletes === "number" ? body.allowDeletes : undefined;
+      // Checked before the plan is used up, so the owner can confirm the count and retry.
+      if (held.plan.deletes.needsConfirm && allowDeletes !== held.plan.deletes.count) {
+        throw new HttpError(409, `JSON ${held.plan.deletes.count}개 삭제 예정(기준 ${held.plan.deletes.limit}개 초과): 삭제 개수를 확인값으로 입력하세요`);
+      }
+      const allowClears = typeof body.allowClears === "number" ? body.allowClears : undefined;
+      if (held.plan.clears.needsConfirm && allowClears !== held.plan.clears.count) {
+        throw new HttpError(409, `채워진 칸 ${held.plan.clears.count}개 비우기 예정(기준 ${held.plan.clears.limit}개 초과): 비우기 개수를 확인값으로 입력하세요`);
+      }
       plans.delete(index);
       const provider = await providerFor(src.spreadsheetId);
       try {
-        const revisions = await applySync(cfg, src, provider, store, held.plan);
+        const revisions = await applySync(cfg, src, provider, store, held.plan, { allowDeletes, allowClears });
         const frag = await readFragments(cfg, await providerFor(undefined));
         if (frag.fragments) await new JsonStore(cfg.dataDir).writeJson("fragments.json", Object.fromEntries(frag.fragments));
         return { applied: true, revisions, conflicts: held.plan.merge.conflicts.length, held: held.plan.held.size };
       } catch (e) {
-        if (e instanceof SyncBlockedError || e instanceof SheetChangedError || e instanceof LocalChangedError) {
+        if (e instanceof SyncBlockedError || e instanceof SheetChangedError || e instanceof LocalChangedError || e instanceof MassDeleteError || e instanceof MassClearError) {
           throw new HttpError(409, `반영 중단, 아무것도 쓰지 않음: ${e.message}. 다시 Preview하세요`);
         }
         throw e;

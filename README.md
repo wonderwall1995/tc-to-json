@@ -19,6 +19,8 @@ node src/cli.ts coverage 기능 조건 --config <설정>
 node src/cli.ts show TC-001 --config <설정>
 node src/cli.ts history TC-001 --config <설정>        # 변경 이력
 node src/cli.ts restore TC-001 --rev 1 --config <설정> # 복원 미리 보기(--apply로 JSON 반영)
+node src/cli.ts ced-check --config <설정>             # 맥락 참조를 ced/ 노트와 대조
+node src/cli.ts refs users.balance --config <설정>    # 역조회: 이 컬럼·테이블·노트에 걸린 TC
 pnpm test; pnpm typecheck
 ```
 
@@ -35,7 +37,9 @@ node src/cli.ts serve --port 4400 --config <설정>
 
 - **행**: 탭의 TC를 표로 본다(Preview 후에는 시트 열 순서). 행을 고르면 JSON(저장 형식), 펼친 보기(조각·맥락), 편집(열별 양식 또는 JSON 원문), 이력(Revision·복원)을 본다. 저장·새 TC·삭제는 로컬 JSON만 바꾼다.
 - **Preview**: "시트 읽고 Preview"를 누를 때만 시트를 읽는다. 적용 후 시트 모습을 그리고, 시트에 쓰게 될 칸을 칠한다(마우스를 올리면 지금 값). 들어온 변경(시트→JSON), 충돌, 보류, 주의를 함께 보여 준다. "적용"은 `sync --apply`와 같다.
-- **시트·탭**: 등록된 source, TC 수, 마지막 적용 시각, Preview로 읽은 헤더 상태. 탭 추가·헤더 준비는 아직 CLI `init`.
+- **시트·탭**: 등록된 source, TC 수, 마지막 적용 시각, Preview로 읽은 헤더 상태.
+  - **탭·헤더 준비**: "시트 읽고 미리 보기" → "시트에 반영". CLI `init --apply`와 같다(모든 source + 조각 탭). 미리 본 뒤 시트의 탭·헤더가 바뀌었으면 쓰지 않고 다시 미리 보게 한다.
+  - **탭 등록·해제**: 설정 파일의 `sources`에 한 줄을 더하거나 뺀다(`serve --config`로 시작했을 때만, 설정이 `sources` 형식일 때만). 해제는 설정에서만 빼며 시트와 `data/sources/<key>/`의 JSON·이력은 지우지 않는다. 마지막 탭은 해제할 수 없다. 단일 `sheet` 설정은 데이터 위치가 바뀌므로 직접 옮긴다(아래 "여러 시트").
 - Preview 이후 JSON 파일이나 동기화 기준이 바뀌면(대시보드나 다른 편집기, CLI) 그 Preview는 적용되지 않는다. 다시 Preview한다. CLI `sync --apply`에도 같은 검사가 걸린다.
 - 127.0.0.1에서만 열린다. API는 실행할 때마다 새로 만드는 토큰과 로컬 Host만 받으므로 다른 웹 페이지가 대신 호출할 수 없다. 같은 폴더에서 CLI sync와 동시에 쓰지 않는다.
 
@@ -89,6 +93,8 @@ node src/cli.ts serve --port 4400 --config <설정>
 | JSON 삭제, 시트 변화 없음 | 시트 행은 지우지 않고 "사람이 직접 삭제"로 보고 |
 | JSON에 시트에 없는 열 | 보류(시트에 열을 먼저 추가) |
 | JSON 파일을 읽을 수 없음 | 전체 반영 차단(삭제로 오인 방지) |
+| 시트에서 행이 한꺼번에 사라져 JSON 삭제가 `deleteGuard`(기본 5)보다 많음 | 확인 전까지 반영 안 함. CLI `--allow-deletes <삭제 개수>`, 대시보드는 개수 입력. 개수가 정확히 같아야 함 |
+| 채워진 칸이 한꺼번에 비워짐(시트 또는 JSON 쪽, 합계가 `clearGuard` 기본 5보다 많음) | 확인 전까지 반영 안 함. CLI `--allow-clears <비우기 개수>`, 대시보드는 개수 입력. 실행 값 열(`executionColumns`)과 열 이름 변경으로 옮겨진 값은 세지 않음 |
 
 - 충돌 해결: 시트나 JSON 한쪽 값을 다른 쪽과 같게 고친 뒤 다시 sync.
 - 시트에는 바뀐 셀만 RAW 텍스트로 쓴다. 반영 직전 시트를 다시 읽어, 계획 이후 대상 행이 바뀌었으면 아무것도 쓰지 않고 중단한다.
@@ -115,4 +121,18 @@ node src/cli.ts serve --port 4400 --config <설정>
 
 ## CED
 
-`ced/<제품>/`에 dbviewer-tagger가 만든 CED(`.ced-manifest.json` + 키별 Markdown)를 복사해 둔다. 연계 기능은 후속 작업.
+`ced/<제품>/`에 dbviewer-tagger가 만든 CED(`.ced-manifest.json` + 키별 Markdown)를 복사해 둔다(다른 위치는 설정 `cedDir`). 이 도구는 CED를 읽기만 한다. 노트는 frontmatter의 `appearsIn`(`테이블.컬럼` 목록)·`status`를 쓰고, 목차(`<제품>.md`)는 건너뛴다.
+
+- `ced-check`: 모든 source의 로컬 JSON 맥락을 대조한다. 출력은 `오류`와 `주의`로 나뉜다. 오류가 있으면 종료 코드 2.
+
+  | 분류 | 뜻 |
+  | --- | --- |
+  | 오류 깨진 참조 | `ced` 키에 해당하는 노트 없음 |
+  | 오류 맥락 오류 | 맥락 칸이 JSON 객체가 아니거나 형식이 틀림 |
+  | 오류 대소문자 | `db` 값이 CED 컬럼과 대소문자만 다름 |
+  | 주의 모호 | 키가 여러 제품에 있음(`제품/키`로 지정) |
+  | 주의 확인 안 된 노트 | 노트 `status`가 `confirmed`가 아님(예: suspended) |
+  | 주의 CED에 없는 컬럼 | `db` 컬럼이 어느 노트의 `appearsIn`에도 없음. CED는 확인된 노트만 담으므로 오류가 아니라 누락 후보 |
+
+- `refs <질의>`: 역조회. `테이블.컬럼`이면 그 컬럼을 `db`에 둔 TC와 그 컬럼이 든 노트를 `ced`에 둔 TC, `테이블`이면 그 테이블의 컬럼을 `db`에 둔 TC, 노트 키(`키` 또는 `제품/키`)면 그 노트를 `ced`에 둔 TC와 노트의 `appearsIn` 컬럼을 `db`에 둔 TC를 보여 준다. 각 줄에 어떤 경로로 걸렸는지 표시한다.
+- 읽는 대상은 로컬 JSON이다. 시트의 최신 내용을 보려면 먼저 sync한다.
