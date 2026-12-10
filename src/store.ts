@@ -1,6 +1,6 @@
 ﻿import { mkdir, readdir, readFile, rm, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
-import type { Fields } from "./model.ts";
+import { SCHEMA_VERSION, type Fields } from "./model.ts";
 import type { Side } from "./merge.ts";
 
 /**
@@ -37,6 +37,12 @@ export class JsonStore {
       const path = join(this.tcsDir, name);
       try {
         const data = parseJson(await readFile(path, "utf8"));
+        const version = (data as { schemaVersion?: unknown } | null)?.schemaVersion;
+        if (version !== undefined && version !== SCHEMA_VERSION) {
+          issues.push(`${name}: 지원하지 않는 schemaVersion ${JSON.stringify(version)} (이 도구는 ${SCHEMA_VERSION})`);
+          unreadable.push(name);
+          continue;
+        }
         const rec = toRecord(data);
         if (!rec) {
           issues.push(`${name}: { id, fields } 형식이 아님`);
@@ -59,7 +65,7 @@ export class JsonStore {
 
   async write(id: string, fields: Fields): Promise<void> {
     await mkdir(this.tcsDir, { recursive: true });
-    await atomicWrite(join(this.tcsDir, JsonStore.fileName(id)), JSON.stringify({ id, fields }, null, 2) + "\n");
+    await atomicWrite(join(this.tcsDir, JsonStore.fileName(id)), JSON.stringify({ schemaVersion: SCHEMA_VERSION, id, fields }, null, 2) + "\n");
   }
 
   async delete(id: string): Promise<void> {

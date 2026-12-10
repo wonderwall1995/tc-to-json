@@ -32,6 +32,15 @@ export interface Config {
   contextColumn?: string;
   fragmentSheet?: string;
   dataDir: string;
+  /** Columns holding run results, not the TC definition (see history.ts). Undefined means ["결과"]. */
+  executionColumns?: string[];
+}
+
+/** Columns that hold run results, not the TC definition, when the config names none. */
+export const DEFAULT_EXECUTION_COLUMNS = ["결과"];
+
+export function executionColumnsOf(cfg: Config): string[] {
+  return cfg.executionColumns ?? DEFAULT_EXECUTION_COLUMNS;
 }
 
 /** A common QA TestCase layout, used until the team fixes its own columns. */
@@ -78,6 +87,11 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     throw new Error("설정 columns: 비어 있지 않은 문자열 배열");
   }
   const columns = [idColumn, ...(columnsRaw as string[]).filter((c) => c !== idColumn)];
+  const executionColumns = o.executionColumns ?? DEFAULT_EXECUTION_COLUMNS;
+  if (!Array.isArray(executionColumns) || executionColumns.some((c) => typeof c !== "string" || c.trim() === "")) {
+    throw new Error("설정 executionColumns: 비어 있지 않은 문자열 배열");
+  }
+  if (executionColumns.includes(idColumn)) throw new Error(`설정 executionColumns: ID 열 "${idColumn}"은 넣을 수 없음`);
   const dataDir = resolve(baseDir, typeof o.dataDir === "string" ? o.dataDir : "data");
   const fragmentSheet = typeof o.fragmentSheet === "string" && o.fragmentSheet !== "" ? o.fragmentSheet : undefined;
 
@@ -91,6 +105,7 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     contextColumn: typeof o.contextColumn === "string" && o.contextColumn !== "" ? o.contextColumn : undefined,
     fragmentSheet,
     dataDir,
+    executionColumns: executionColumns as string[],
   };
 }
 

@@ -1,4 +1,5 @@
-import type { Config, Source } from "./config.ts";
+import { executionColumnsOf, type Config, type Source } from "./config.ts";
+import { HistoryStore, type Revision } from "./history.ts";
 import { parseContext } from "./context.ts";
 import { checkFragments, parseFragmentTable, type Fragments } from "./fragments.ts";
 import { merge3, type MergeResult, type Side } from "./merge.ts";
@@ -112,7 +113,7 @@ export function duplicateIds(perSource: Array<[string, Set<string>]>): Map<strin
  * Apply a plan. The sheet is read again first; if any row the plan touches
  * changed in the meantime, nothing is written and the sync must be planned again.
  */
-export async function applySync(cfg: Config, src: Source, provider: TableProvider, store: JsonStore, plan: Plan): Promise<void> {
+export async function applySync(cfg: Config, src: Source, provider: TableProvider, store: JsonStore, plan: Plan): Promise<Revision[]> {
   if (plan.blockers.length > 0) throw new SyncBlockedError(plan.blockers.join("\n"));
   const now = parseTable(await provider.read(src.sheet), cfg.idColumn, cfg.headerRow);
   if (now.headers.join("\u0000") !== plan.headers.join("\u0000")) throw new SheetChangedError("시트 헤더가 계획 이후 바뀜");
@@ -141,6 +142,15 @@ export async function applySync(cfg: Config, src: Source, provider: TableProvide
   for (const id of plan.merge.jsonDelete) await store.delete(id);
 
   await store.writeBase(plan.merge.nextBase);
+  return new HistoryStore(src.dataDir).record(plan.merge.nextBase, executionColumnsOf(cfg), changedBy(plan));
+}
+
+/** Which side brought each applied change. */
+function changedBy(plan: Plan): Map<string, "json" | "sheet" | "both"> {
+  const out = new Map<string, "json" | "sheet" | "both">();
+  for (const r of [...plan.merge.sheetUpdate, ...plan.merge.sheetAdd]) out.set(r.id, "json");
+  for (const r of plan.merge.jsonWrite) out.set(r.id, out.has(r.id) ? "both" : "sheet");
+  return out;
 }
 
 /** JSON written from the sheet carries every column, in sheet order. */

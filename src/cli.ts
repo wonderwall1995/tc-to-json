@@ -1,10 +1,11 @@
 ﻿import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { loadConfig, selectSources, sourceLabel, type Config, type Source } from "./config.ts";
+import { executionColumnsOf, loadConfig, selectSources, sourceLabel, type Config, type Source } from "./config.ts";
 import { coverage } from "./coverage.ts";
 import { expand, type Fragments } from "./fragments.ts";
 import { parseContext } from "./context.ts";
+import { changedFields, definitionFields, HistoryStore, restoredFields, type Revision } from "./history.ts";
 import { applyInit, planInit, planRename, planSetHeader } from "./init.ts";
 import type { Fields } from "./model.ts";
 import { FileProvider, type TableProvider } from "./provider.ts";
@@ -19,6 +20,8 @@ const USAGE = `사용법: node src/cli.ts <명령> [--config tc-to-json.config.j
   sync [--apply]           시트와 JSON을 3-way 병합. 기본은 미리 보기, --apply로 반영
   coverage <축A> <축B>     로컬 JSON을 두 축으로 교차해 빈 칸(누락 후보)을 보여 줌
   show <ID>                TC 하나를 조각(@참조)을 펼쳐 보여 줌 (여러 source에 같은 ID면 <key>/<ID>)
+  history <ID> [--rev N]   TC Revision 목록(바뀐 정의 필드), --rev로 한 Revision의 내용
+  restore <ID> --rev N [--apply]  JSON의 정의 필드를 Revision N으로 되돌림(실행 값 열은 유지). 시트는 다음 sync가 반영
 
   --source <key>           sources 중 하나만 대상으로(set-header·rename-column은 source가 여럿이면 필수)`;
 
@@ -88,6 +91,7 @@ async function main(): Promise<number> {
       config: { type: "string", default: "tc-to-json.config.json" },
       apply: { type: "boolean", default: false },
       source: { type: "string" },
+      rev: { type: "string" },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -186,8 +190,9 @@ async function main(): Promise<number> {
     let code = 0;
     for (const { src, provider, store, plan } of planned) {
       const tag = multi ? `[${sourceLabel(src)}] ` : "";
+      let revisions: Revision[];
       try {
-        await applySync(cfg, src, provider, store, plan);
+        revisions = await applySync(cfg, src, provider, store, plan);
       } catch (e) {
         if (e instanceof SyncBlockedError) {
           console.error(`${tag}반영 중단, 아무것도 쓰지 않음: 차단 항목을 먼저 해결하세요.`);
@@ -202,6 +207,7 @@ async function main(): Promise<number> {
         throw e;
       }
       console.log(`${tag}반영 완료`);
+      if (revisions.length > 0) console.log(`${tag}이력: ${revisions.map((r) => `${r.id} ${revLabel(r)}`).join(", ")}`);
       if (code === 0 && (plan.merge.conflicts.length > 0 || plan.held.size > 0)) code = 2;
     }
     if (frag.fragments) await new JsonStore(cfg.dataDir).writeJson("fragments.json", Object.fromEntries(frag.fragments));
@@ -240,8 +246,10 @@ async function main(): Promise<number> {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
-    for (const { name, fields } of matches) {
+    for (const { src, id: tcId, name, fields } of matches) {
       if (matches.length > 1) console.log(`== ${name}`);
+      const last = (await new HistoryStore(src.dataDir).read(tcId)).at(-1);
+      console.log(last ? `(TC Revision r${last.rev}, ${last.at}${last.kind === "sync" ? "" : ` ${last.kind}`})` : "(이력 없음: 다음 sync --apply에서 기록)");
       for (const [k, v] of Object.entries(fields)) {
         if (k === cfg.contextColumn) {
           const ctx = parseContext(v);
@@ -255,8 +263,99 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  if (cmd === "history" || cmd === "restore") {
+    const [id] = rest;
+    if (!id) {
+      console.log(USAGE);
+      return 1;
+    }
+    const found = await findHistory(cfg, sourceKey, id);
+    if (found.length === 0) {
+      console.error(`TC "${id}"의 이력 없음 (sync --apply 후 기록됨)`);
+      return 1;
+    }
+    if (found.length > 1) {
+      console.error(`"${id}" 이력이 여러 source에 있음: --source <key>로 고르세요 (${found.map((f) => sourceLabel(f.src)).join(", ")})`);
+      return 1;
+    }
+    const { src, tcId, revisions } = found[0]!;
+    const revArg = values.rev as string | undefined;
+    const chosen = revArg === undefined ? undefined : revisions.find((r) => `${r.rev}` === revArg.replace(/^r/, ""));
+    if (revArg !== undefined && !chosen) {
+      console.error(`Revision "${revArg}" 없음 (r1~r${revisions.at(-1)!.rev})`);
+      return 1;
+    }
+
+    if (cmd === "history") {
+      if (chosen) {
+        console.log(`${tcId} ${revLabel(chosen)} ${chosen.at}`);
+        for (const [k, v] of Object.entries(chosen.fields)) console.log(`[${k}]
+${v}`);
+        return 0;
+      }
+      console.log(`${tcId}${multi ? ` [${sourceLabel(src)}]` : ""} 이력 ${revisions.length}개 (실행 값 열 제외: ${executionColumnsOf(cfg).join(", ") || "없음"})`);
+      let prev: Revision | undefined;
+      for (const r of revisions) {
+        const changed = prev ? changedFields(prev.fields, r.fields) : [];
+        console.log(`  ${revLabel(r)}  ${r.at}${changed.length ? `  바뀐 필드: ${changed.join(", ")}` : ""}`);
+        prev = r;
+      }
+      return 0;
+    }
+
+    if (!chosen) {
+      console.error("restore는 --rev N이 필요합니다 (history로 목록 확인)");
+      return 1;
+    }
+    if (chosen.kind === "deleted") {
+      console.error(`r${chosen.rev}은 삭제 표시라 되돌릴 내용이 없음: 그 앞 Revision을 고르세요`);
+      return 1;
+    }
+    const store = new JsonStore(src.dataDir);
+    const local = await store.readAll();
+    const unreadable = local.unreadable.find((n) => n === JsonStore.fileName(tcId));
+    if (unreadable) {
+      console.error(`JSON 파일 ${unreadable}을 읽지 못함: 먼저 고치세요`);
+      return 3;
+    }
+    const current = local.records.get(tcId);
+    const next = restoredFields(current, chosen, executionColumnsOf(cfg));
+    const changed = changedFields(current ?? {}, next);
+    console.log(`${tcId}: JSON을 r${chosen.rev}의 정의로 되돌림${current ? "" : " (JSON 없음: 새로 만듦)"}`);
+    if (changed.length === 0) {
+      console.log("변경 없음: 지금 JSON의 정의가 이미 같음");
+      return 0;
+    }
+    for (const k of changed) console.log(`[${k}]
+  전: ${JSON.stringify(current?.[k] ?? "")}
+  후: ${JSON.stringify(next[k] ?? "")}`);
+    if (!values.apply) return preview();
+    await store.write(tcId, next);
+    const made = await new HistoryStore(src.dataDir).append({ kind: "restore", from: chosen.rev, fields: definitionFields(next, executionColumnsOf(cfg)) }, tcId);
+    console.log(`반영 완료: JSON 저장, 이력 ${revLabel(made)}. 시트에는 다음 sync --apply가 반영합니다(시트도 그사이 바뀌었으면 충돌로 보고).`);
+    return 0;
+  }
+
   console.log(USAGE);
   return 1;
+}
+
+function revLabel(r: Revision): string {
+  if (r.kind === "deleted") return `r${r.rev} 삭제`;
+  if (r.kind === "restore") return `r${r.rev} 복원(r${r.from})`;
+  const via = { json: "JSON", sheet: "시트", both: "양쪽", baseline: "기준" }[r.via ?? "both"];
+  return `r${r.rev}(${via})`;
+}
+
+/** History of an ID in the selected sources. Accepts <key>/<ID>. */
+async function findHistory(cfg: Config, sourceKey: string | undefined, name: string): Promise<Array<{ src: Source; tcId: string; revisions: Revision[] }>> {
+  const out: Array<{ src: Source; tcId: string; revisions: Revision[] }> = [];
+  for (const src of selectSources(cfg, sourceKey)) {
+    const tcId = src.key !== "" && name.startsWith(`${src.key}/`) ? name.slice(src.key.length + 1) : name;
+    const revisions = await new HistoryStore(src.dataDir).read(tcId);
+    if (revisions.length > 0) out.push({ src, tcId, revisions });
+  }
+  return out;
 }
 
 main().then(

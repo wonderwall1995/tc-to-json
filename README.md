@@ -17,6 +17,8 @@ node src/cli.ts sync --config <설정>           # 미리 보기
 node src/cli.ts sync --apply --config <설정>   # 반영
 node src/cli.ts coverage 기능 조건 --config <설정>
 node src/cli.ts show TC-001 --config <설정>
+node src/cli.ts history TC-001 --config <설정>        # 변경 이력
+node src/cli.ts restore TC-001 --rev 1 --config <설정> # 복원 미리 보기(--apply로 JSON 반영)
 pnpm test; pnpm typecheck
 ```
 
@@ -76,6 +78,17 @@ Google 없이 해 보기: `examples/config.file.json`은 `examples/sample-sheet.
 - 충돌 해결: 시트나 JSON 한쪽 값을 다른 쪽과 같게 고친 뒤 다시 sync.
 - 시트에는 바뀐 셀만 RAW 텍스트로 쓴다. 반영 직전 시트를 다시 읽어, 계획 이후 대상 행이 바뀌었으면 아무것도 쓰지 않고 중단한다.
 - 시트에서 ID가 비었거나 중복된 행은 동기화하지 않고 보고한다.
+
+## 변경 이력·복원
+
+병합용 Base(`data/.sync/base.json`, 기기별·Git 제외)와 별도로, 복원용 History를 `data/history/<ID>.jsonl`(source가 여럿이면 `data/sources/<key>/history/`)에 남긴다. Git에 커밋해 함께 관리한다.
+
+- TC Revision은 **정의** 필드가 바뀔 때만 오른다. 실행 값 열(설정 `executionColumns`, 기본 `["결과"]`)만 바뀐 경우는 오르지 않는다.
+- 기록 시점: `sync --apply`가 끝날 때 동기화된 상태를 History와 비교해 바뀐 TC마다 Revision 1개(어느 쪽이 바꿨는지: 기준·JSON·시트·양쪽). 양쪽에서 사라진 TC는 삭제 표시. 기록이 중간에 끊겨도 다음 sync에서 따라잡는다. 첫 sync는 모든 TC를 기준(r1)으로 기록한다.
+- `node src/cli.ts history <ID>`: Revision 목록과 바뀐 필드. `--rev N`으로 그 시점 내용.
+- `node src/cli.ts restore <ID> --rev N [--apply]`: JSON의 정의 필드를 Revision N으로 되돌린다(Before/After 표시, 실행 값 열은 지금 값 유지). 시트는 건드리지 않는다. 다음 `sync --apply`가 JSON 쪽 변경으로 시트에 반영하며, 그사이 시트도 같은 필드가 바뀌었으면 충돌로 보고한다. 삭제된 TC도 그 전 Revision으로 되살릴 수 있다(시트에 행 추가).
+- TC JSON 파일에는 `schemaVersion`(현재 1)이 들어간다. 이 값이 없는 이전 파일은 그대로 읽고, 모르는 버전은 읽기 실패로 보고 반영을 막는다.
+- Product Version(제품 버전)과 실행 기록(Execution Record)은 아직 다루지 않는다.
 
 ## Google Sheets 연결 (서비스 계정)
 

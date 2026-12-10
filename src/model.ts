@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 
+/** Version of the on-disk TC JSON and history line formats. */
+export const SCHEMA_VERSION = 1;
+
 /** One TestCase row. Field keys are the sheet header names; values are cell text. */
 export type Fields = Record<string, string>;
 
