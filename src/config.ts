@@ -1,14 +1,28 @@
 import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseJson } from "./store.ts";
 
 export type ProviderConfig =
   | { type: "sheets"; spreadsheetId: string; credentialsEnv: string; keyFile?: string }
   | { type: "file"; path: string };
 
+/** One TestCase tab. Each source syncs on its own: own JSON folder, own base. */
+export interface Source {
+  /** Folder name under <dataDir>/sources. "" for the single-sheet layout (files directly in dataDir). */
+  key: string;
+  /** Spreadsheet holding the tab; undefined means provider.spreadsheetId. */
+  spreadsheetId?: string;
+  sheet: string;
+  dataDir: string;
+}
+
+export function sourceLabel(src: Source): string {
+  return src.key === "" ? src.sheet : src.key;
+}
+
 export interface Config {
   provider: ProviderConfig;
-  sheet: string;
+  sources: Source[];
   headerRow: number;
   idColumn: string;
   axes: string[];
@@ -64,18 +78,62 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     throw new Error("설정 columns: 비어 있지 않은 문자열 배열");
   }
   const columns = [idColumn, ...(columnsRaw as string[]).filter((c) => c !== idColumn)];
+  const dataDir = resolve(baseDir, typeof o.dataDir === "string" ? o.dataDir : "data");
+  const fragmentSheet = typeof o.fragmentSheet === "string" && o.fragmentSheet !== "" ? o.fragmentSheet : undefined;
 
   return {
     provider,
-    sheet: str(o, "sheet", ""),
+    sources: parseSources(o, provider, dataDir, fragmentSheet),
     headerRow,
     idColumn,
     axes: axes as string[],
     columns,
     contextColumn: typeof o.contextColumn === "string" && o.contextColumn !== "" ? o.contextColumn : undefined,
-    fragmentSheet: typeof o.fragmentSheet === "string" && o.fragmentSheet !== "" ? o.fragmentSheet : undefined,
-    dataDir: resolve(baseDir, typeof o.dataDir === "string" ? o.dataDir : "data"),
+    fragmentSheet,
+    dataDir,
   };
+}
+
+/**
+ * Either `"sheet": "TC"` (one tab, JSON directly in dataDir) or
+ * `"sources": [{ "key", "sheet", "spreadsheetId"? }]` (JSON in dataDir/sources/<key>).
+ */
+function parseSources(o: Record<string, unknown>, provider: ProviderConfig, dataDir: string, fragmentSheet?: string): Source[] {
+  if (o.sources !== undefined && o.sheet !== undefined) throw new Error("설정 sheet와 sources는 함께 쓸 수 없음(sources에 모두 등록)");
+  if (o.sources === undefined) return [{ key: "", sheet: str(o, "sheet", ""), dataDir }];
+
+  if (!Array.isArray(o.sources) || o.sources.length === 0) throw new Error("설정 sources: 비어 있지 않은 배열");
+  const sources: Source[] = [];
+  const tabs = new Set<string>();
+  o.sources.forEach((raw: unknown, i) => {
+    const where = `sources[${i}].`;
+    if (typeof raw !== "object" || raw === null) throw new Error(`설정 ${where.slice(0, -1)}: 객체여야 함`);
+    const s = raw as Record<string, unknown>;
+    const key = str(s, "key", where);
+    if (!/^[\p{L}\p{N}_-]+$/u.test(key)) throw new Error(`설정 ${where}key "${key}": 글자·숫자·_·-만(폴더 이름으로 씀)`);
+    if (sources.some((x) => x.key.toLowerCase() === key.toLowerCase())) throw new Error(`설정 ${where}key "${key}" 중복`);
+    let spreadsheetId: string | undefined;
+    if (s.spreadsheetId !== undefined) {
+      if (provider.type !== "sheets") throw new Error(`설정 ${where}spreadsheetId: provider.type이 "sheets"일 때만`);
+      spreadsheetId = str(s, "spreadsheetId", where);
+      if (spreadsheetId === provider.spreadsheetId) spreadsheetId = undefined;
+    }
+    const sheet = str(s, "sheet", where);
+    const tab = `${spreadsheetId ?? ""}\u0000${sheet}`;
+    if (tabs.has(tab)) throw new Error(`설정 ${where}sheet "${sheet}": 같은 스프레드시트의 같은 탭이 이미 등록됨`);
+    if (spreadsheetId === undefined && sheet === fragmentSheet) throw new Error(`설정 ${where}sheet "${sheet}": 조각 탭(fragmentSheet)과 같음`);
+    tabs.add(tab);
+    sources.push({ key, spreadsheetId, sheet, dataDir: join(dataDir, "sources", key) });
+  });
+  return sources;
+}
+
+/** Pick sources by key; no key means all of them. */
+export function selectSources(cfg: Config, key?: string): Source[] {
+  if (key === undefined) return cfg.sources;
+  const found = cfg.sources.filter((s) => s.key === key || (s.key === "" && s.sheet === key));
+  if (found.length === 0) throw new Error(`source "${key}" 없음 (등록: ${cfg.sources.map(sourceLabel).join(", ")})`);
+  return found;
 }
 
 export async function loadConfig(path: string): Promise<Config> {

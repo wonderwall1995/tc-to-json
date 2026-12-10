@@ -4,3 +4,4 @@ node_modules/
 .secrets/
 # Local config may contain a spreadsheet id you do not want to share.
 tc-to-json.config.json
+data/.sync/

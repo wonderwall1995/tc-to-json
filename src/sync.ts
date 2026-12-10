@@ -1,4 +1,4 @@
-import type { Config } from "./config.ts";
+import type { Config, Source } from "./config.ts";
 import { parseContext } from "./context.ts";
 import { checkFragments, parseFragmentTable, type Fragments } from "./fragments.ts";
 import { merge3, type MergeResult, type Side } from "./merge.ts";
@@ -16,15 +16,16 @@ export interface Plan {
   issues: string[];
   /** Reasons the plan must not be applied (e.g. unreadable JSON files that would look deleted). */
   blockers: string[];
-  fragments?: Fragments;
+  /** Every TestCase ID seen on either side, for cross-source duplicate checks. */
+  ids: Set<string>;
 }
 
 export class SheetChangedError extends Error {}
 export class SyncBlockedError extends Error {}
 
 /** Read both sides and compute what a sync would change. Writes nothing. */
-export async function planSync(cfg: Config, provider: TableProvider, store: JsonStore): Promise<Plan> {
-  const table = parseTable(await provider.read(cfg.sheet), cfg.idColumn, cfg.headerRow);
+export async function planSync(cfg: Config, src: Source, provider: TableProvider, store: JsonStore): Promise<Plan> {
+  const table = parseTable(await provider.read(src.sheet), cfg.idColumn, cfg.headerRow);
   const issues = [...table.issues.map((i) => `시트: ${i}`)];
   if (!table.headers.includes(cfg.idColumn)) throw new Error(issues.join("\n"));
 
@@ -79,33 +80,41 @@ export async function planSync(cfg: Config, provider: TableProvider, store: Json
     issues.push(...[...found].sort());
   }
 
-  let fragments: Fragments | undefined;
-  if (cfg.fragmentSheet) {
-    // Fragments are optional: a missing tab is a notice, not a reason to stop syncing TestCases.
-    let raw: string[][] | undefined;
-    try {
-      raw = await provider.read(cfg.fragmentSheet);
-    } catch (e) {
-      issues.push(`조각: "${cfg.fragmentSheet}" 탭을 읽지 못해 건너뜀 (${(e as Error).message})`);
-    }
-    if (raw) {
-      const parsed = parseFragmentTable(raw);
-      fragments = parsed.fragments;
-      issues.push(...[...parsed.issues, ...checkFragments(fragments)].map((i) => `조각: ${i}`));
-    }
-  }
-
   const blockers = local.unreadable.map((n) => `JSON 파일 ${n}을 읽지 못함: 고치기 전에는 반영하지 않음(삭제로 오인 방지)`);
-  return { headers: table.headers, sheetRows: table.rows, merge, held, issues, blockers, fragments };
+  const ids = new Set([...table.rows.keys(), ...local.records.keys()]);
+  return { headers: table.headers, sheetRows: table.rows, merge, held, issues, blockers, ids };
+}
+
+/**
+ * Read the shared fragment tab (in the default spreadsheet). Optional:
+ * a missing tab is a notice, not a reason to stop syncing TestCases.
+ */
+export async function readFragments(cfg: Config, provider: TableProvider): Promise<{ fragments?: Fragments; issues: string[] }> {
+  if (!cfg.fragmentSheet) return { issues: [] };
+  let raw: string[][];
+  try {
+    raw = await provider.read(cfg.fragmentSheet);
+  } catch (e) {
+    return { issues: [`조각: "${cfg.fragmentSheet}" 탭을 읽지 못해 건너뜀 (${(e as Error).message})`] };
+  }
+  const parsed = parseFragmentTable(raw);
+  return { fragments: parsed.fragments, issues: [...parsed.issues, ...checkFragments(parsed.fragments)].map((i) => `조각: ${i}`) };
+}
+
+/** IDs that appear in more than one source, with the sources that hold them. */
+export function duplicateIds(perSource: Array<[string, Set<string>]>): Map<string, string[]> {
+  const where = new Map<string, string[]>();
+  for (const [label, ids] of perSource) for (const id of ids) where.set(id, [...(where.get(id) ?? []), label]);
+  return new Map([...where].filter(([, labels]) => labels.length > 1));
 }
 
 /**
  * Apply a plan. The sheet is read again first; if any row the plan touches
  * changed in the meantime, nothing is written and the sync must be planned again.
  */
-export async function applySync(cfg: Config, provider: TableProvider, store: JsonStore, plan: Plan): Promise<void> {
+export async function applySync(cfg: Config, src: Source, provider: TableProvider, store: JsonStore, plan: Plan): Promise<void> {
   if (plan.blockers.length > 0) throw new SyncBlockedError(plan.blockers.join("\n"));
-  const now = parseTable(await provider.read(cfg.sheet), cfg.idColumn, cfg.headerRow);
+  const now = parseTable(await provider.read(src.sheet), cfg.idColumn, cfg.headerRow);
   if (now.headers.join("\u0000") !== plan.headers.join("\u0000")) throw new SheetChangedError("시트 헤더가 계획 이후 바뀜");
 
   const cells: CellWrite[] = [];
@@ -126,11 +135,11 @@ export async function applySync(cfg: Config, provider: TableProvider, store: Jso
   }
   const appends = plan.merge.sheetAdd.map((rec) => recordToCells(plan.headers, rec.fields));
 
-  if (cells.length > 0 || appends.length > 0) await provider.write(cfg.sheet, cells, appends);
+  if (cells.length > 0 || appends.length > 0) await provider.write(src.sheet, cells, appends);
   // If anything below fails, base stays old and the next sync converges from the sheet.
   for (const rec of plan.merge.jsonWrite) await store.write(rec.id, onlyHeaders(plan.headers, rec.fields));
   for (const id of plan.merge.jsonDelete) await store.delete(id);
-  if (plan.fragments) await store.writeJson("fragments.json", Object.fromEntries(plan.fragments));
+
   await store.writeBase(plan.merge.nextBase);
 }
 

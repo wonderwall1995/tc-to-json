@@ -44,10 +44,10 @@ test("sync reports bad context cells but still syncs", async () => {
       ],
     });
     const store = new JsonStore(dir);
-    const plan = await planSync(cfg, p, store);
+    const plan = await planSync(cfg, cfg.sources[0]!, p, store);
     assert.equal(plan.issues.filter((i) => i.startsWith("맥락")).length, 1);
     assert.match(plan.issues.join("\n"), /맥락 T2\(시트\): JSON이 아님/);
-    await applySync(cfg, p, store, plan);
+    await applySync(cfg, cfg.sources[0]!, p, store, plan);
     assert.equal((await store.readAll()).records.size, 2);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -60,17 +60,17 @@ test("renaming a header moves JSON keys on the next sync", async () => {
     const cfg = { ...parseConfig(raw, "/"), dataDir: dir };
     const p = new MemoryProvider({ TC: [["ID", "동작", "DB 컬럼"], ["T1", "a", "users.balance"]] });
     const store = new JsonStore(dir);
-    await applySync(cfg, p, store, await planSync(cfg, p, store));
+    await applySync(cfg, cfg.sources[0]!, p, store, await planSync(cfg, cfg.sources[0]!, p, store));
 
-    const cell = await planRename(cfg, p, "DB 컬럼", "맥락");
+    const cell = await planRename(cfg, cfg.sources[0]!, p, "DB 컬럼", "맥락");
     assert.deepEqual(cell, { row: 1, col: 2, value: "맥락" });
     await p.write("TC", [cell], []);
-    await applySync(cfg, p, store, await planSync(cfg, p, store));
+    await applySync(cfg, cfg.sources[0]!, p, store, await planSync(cfg, cfg.sources[0]!, p, store));
     assert.deepEqual((await store.readAll()).records.get("T1"), { ID: "T1", 동작: "a", 맥락: "users.balance" });
 
-    await assert.rejects(planRename(cfg, p, "없는열", "x"), /없음/);
-    await assert.rejects(planRename(cfg, p, "동작", "맥락"), /이미 있음/);
-    await assert.rejects(planRename(cfg, p, "ID", "번호"), /ID 열/);
+    await assert.rejects(planRename(cfg, cfg.sources[0]!, p, "없는열", "x"), /없음/);
+    await assert.rejects(planRename(cfg, cfg.sources[0]!, p, "동작", "맥락"), /이미 있음/);
+    await assert.rejects(planRename(cfg, cfg.sources[0]!, p, "ID", "번호"), /ID 열/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

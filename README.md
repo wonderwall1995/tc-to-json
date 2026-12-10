@@ -22,6 +22,24 @@ pnpm test; pnpm typecheck
 
 Google 없이 해 보기: `examples/config.file.json`은 `examples/sample-sheet.json`을 시트 대신 쓴다. 이 파일들은 반영 시 바뀌므로 복사본으로 실행한다.
 
+## 여러 시트 (sources)
+
+탭 하나면 설정에 `"sheet": "TC"`만 둔다(JSON은 `data/tcs/`). 여러 탭·여러 스프레드시트 파일은 `sheet` 대신 `sources`에 등록한다.
+
+```json
+"sources": [
+  { "key": "login", "sheet": "로그인" },
+  { "key": "pay",   "sheet": "TC", "spreadsheetId": "<다른 파일 ID>" }
+]
+```
+
+- `spreadsheetId`를 생략하면 `provider.spreadsheetId`(기본 파일)를 쓴다. 다른 파일도 서비스 계정 이메일에 편집자로 공유해야 한다.
+- source마다 JSON·base가 따로다: `data/sources/<key>/tcs/`, `data/sources/<key>/.sync/base.json`. 한 source의 충돌·차단은 다른 source 반영을 막지 않는다.
+- 열 구성(`columns`·`axes`·`contextColumn`)과 조각 탭(기본 파일의 `fragmentSheet`)은 모든 source가 함께 쓴다.
+- `sync`·`init`은 모든 source를 돈다. `--source <key>`로 하나만 고른다. `set-header`·`rename-column`은 source가 여럿이면 `--source`가 필수다.
+- ID는 source 사이에서 겹치지 않게 쓰는 것을 권장한다. 겹치면 sync가 경고하고, `show`는 모두 보여 주며 `<key>/<ID>`로 하나를 고를 수 있다. `coverage`는 모든 source를 합쳐 본다(`--source`로 좁힘).
+- `sheet` 설정에서 `sources`로 옮기면 JSON 위치가 바뀐다. 옮긴 뒤 첫 sync는 시트에서 JSON을 새로 받는다(옛 `data/tcs/`는 남으니 확인 후 지운다). 옮기기 전에 sync로 양쪽을 맞춰 두면 잃는 편집이 없다.
+
 ## 시트 준비 (init)
 
 - 설정의 `columns`(없으면 기본 템플릿)와 `fragmentSheet`를 기준으로: 없는 탭은 만들고, 빈 헤더 행은 채우고, 헤더가 있으면 빠진 열만 끝에 추가한다.
