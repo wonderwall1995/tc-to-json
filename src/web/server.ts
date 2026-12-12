@@ -3,6 +3,7 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { clearGuardOf, deleteGuardOf, executionColumnsOf, parseConfig, rulesTarget, sourceLabel, type Config, type Source } from "../config.ts";
+import { approve, blockers, ProposalBlockedError, ProposalStore, reject } from "../proposals.ts";
 import { candidatesFor, classify, gitUserName, impactOf, linkTc, loadRules, parseChangeKind, pendingChanges, reviewTc, unlinkTc } from "../rules.ts";
 import { isDeprecated, parseContext } from "../context.ts";
 import { loadCed } from "../ced.ts";
@@ -402,6 +403,41 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
         links,
         issues: [...index.issues, ...local.issues],
       };
+    }
+    // GET /api/sources/:i/proposals: every proposal of this Suite, with why an open one cannot be applied now.
+    // POST /api/sources/:i/proposals/:id/approve {edits?, note?}: approve whole (After edits allowed) = write local JSON.
+    // POST /api/sources/:i/proposals/:id/reject {note?}
+    if (rest[0] === "proposals") {
+      const pstore = new ProposalStore(src.dataDir);
+      const pctx = { cfg, src, rules: await rulesIndex() };
+      if (rest.length === 1 && method === "GET") {
+        const { proposals, issues } = await pstore.list();
+        const local = await store.readAll();
+        const out = [];
+        for (const p of proposals) out.push({ ...p, blockers: p.status === "open" ? await blockers(pctx, p) : [], exists: local.records.has(p.tc) });
+        return { proposals: out, issues };
+      }
+      if (rest.length === 3 && (rest[2] === "approve" || rest[2] === "reject") && method === "POST") {
+        const body = (await readBody(req)) as { edits?: unknown; note?: unknown };
+        let p;
+        try {
+          p = await pstore.read(rest[1]!);
+        } catch (e) {
+          throw new HttpError(404, (e as Error).message);
+        }
+        const note = typeof body.note === "string" ? body.note : "";
+        const by = await reviewer();
+        try {
+          if (rest[2] === "reject") return { proposal: await reject(pctx, p, by, note) };
+          const edits = body.edits ?? {};
+          if (typeof edits !== "object" || edits === null || Array.isArray(edits) || Object.values(edits).some((v) => typeof v !== "string")) throw new HttpError(400, "edits는 {필드: After 문자열}");
+          const done = await approve(pctx, p, by, edits as Record<string, string>, note);
+          return { proposal: done.proposal, note: "로컬 JSON에 반영함. 시트에는 Preview → 적용으로 나갑니다." };
+        } catch (e) {
+          if (e instanceof ProposalBlockedError) throw new HttpError(409, `적용하지 않음: ${e.message}`);
+          throw e;
+        }
+      }
     }
     // POST /api/sources/:i/tcs/:id/review {rule?}: "no change needed", reviewed version up to the current one.
     // POST /api/sources/:i/tcs/:id/link {rule, on}: link (at the current version) or unlink. Both write local JSON only.

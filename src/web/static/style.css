@@ -316,3 +316,22 @@ button.hl.picked { border-color: currentColor; font-weight: 600; }
 .imp-deprecated { background: var(--del); color: var(--muted); }
 #rules-impact button.cand { margin: 2px 4px 2px 0; font-size: 12px; padding: 2px 8px; }
 #rules-pending td.before { text-decoration: line-through; color: var(--muted); }
+
+/* Proposals view (수정안) */
+.prop { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 10px 12px; margin: 0 0 12px; }
+.prop > div { margin: 4px 0; }
+.prop-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.prop-state { margin-left: auto; font-size: 12px; padding: 1px 8px; border-radius: 999px; }
+.ps-ready { background: var(--update); color: var(--update-ink); }
+.ps-blocked { background: var(--conflict); color: var(--conflict-ink); }
+.ps-undecided { background: var(--held); color: var(--held-ink); }
+.ps-applied { background: var(--add); color: var(--add-ink); }
+.ps-rejected { background: var(--del); color: var(--del-ink); }
+.prop-rejected, .prop-applied { opacity: .8; }
+.kind-add { background: var(--add); color: var(--add-ink); }
+.kind-deprecate, .kind-undecided { background: var(--held); color: var(--held-ink); }
+.kind-no-change { background: var(--del); color: var(--del-ink); }
+.prop td.after textarea { width: 100%; min-width: 240px; font: inherit; }
+.prop td.before { color: var(--muted); }
+.prop-actions { display: flex; gap: 6px; align-items: center; justify-content: flex-end; }
+.prop-actions input { flex: 1; max-width: 360px; }

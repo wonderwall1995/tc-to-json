@@ -1,0 +1,81 @@
+[
+  {
+    "tc": "LG-01", "kind": "modify", "author": "claude",
+    "changes": [{ "field": "동작", "after": "비밀번호를 2회 틀린 뒤 올바른 비밀번호로 로그인한다", "reason": "LOCK-01이 3회 잠금으로 바뀌어 4회 실패면 이미 잠김. 잠기기 직전(2회)으로 낮춤" }],
+    "kept": "잠기기 전 마지막 기회에는 로그인할 수 있음을 확인", "changed": "잠금 기준 5회 → 3회"
+  },
+  {
+    "tc": "LG-02", "kind": "modify", "author": "claude",
+    "changes": [
+      { "field": "동작", "after": "비밀번호를 3회 연속 틀린다", "reason": "잠금 기준 3회" },
+      { "field": "기대 결과", "after": "3회째에 계정이 잠긴다", "reason": "잠금 기준 3회" }
+    ],
+    "kept": "기준 횟수만큼 틀리면 잠김", "changed": "잠금 기준 5회 → 3회"
+  },
+  {
+    "tc": "LG-04", "kind": "modify", "author": "claude",
+    "changes": [{ "field": "기대 결과", "after": "남은 시도 횟수 2회가 표시된다", "reason": "3회 기준에서 1회 실패 후 남은 횟수는 2회" }],
+    "kept": "실패 후 남은 시도 횟수 표시", "changed": "남은 횟수 4 → 2"
+  },
+  {
+    "tc": "LG-07", "kind": "modify", "author": "claude",
+    "changes": [{ "field": "기대 결과", "after": "\"계정이 잠겼습니다\" 안내 문구와 남은 잠금 시간이 표시된다", "reason": "LOCK-03 v2가 남은 잠금 시간 표시를 추가" }],
+    "kept": "잠긴 계정 로그인 시 안내", "changed": "남은 잠금 시간 표시 추가"
+  },
+  {
+    "tc": "LG-08", "kind": "no-change", "author": "claude",
+    "kept": "잠긴 계정은 올바른 비밀번호로도 로그인되지 않음. 안내 문구 변경과 무관"
+  },
+  {
+    "tc": "LG-03", "kind": "no-change", "author": "claude",
+    "kept": "1회 실패 후 성공은 3회 기준에서도 그대로"
+  },
+  {
+    "tc": "LG-09", "kind": "modify", "author": "claude", "rules": ["LOCK-01"],
+    "changes": [{ "field": "기대 결과", "after": "3회째 실패에서 계정이 잠겨 로그인되지 않는다", "reason": "3회 틀리면 잠기므로 이후 올바른 비밀번호로도 로그인 불가" }],
+    "kept": "3회 실패 뒤의 로그인 동작 확인", "changed": "성공 → 잠김. 규칙 LOCK-01에 새로 연결"
+  },
+  {
+    "tc": "LG-10", "kind": "modify", "author": "claude", "rules": ["LOCK-03"],
+    "changes": [{ "field": "기대 결과", "after": "\"계정이 잠겼습니다\" 안내 문구와 남은 잠금 시간이 함께 표시된다", "reason": "LOCK-03 v2" }],
+    "kept": "잠금 안내 문구", "changed": "문구만 → 문구와 남은 시간. 규칙 LOCK-03에 새로 연결"
+  },
+  {
+    "tc": "LG-14", "kind": "modify", "author": "claude", "rules": ["LOCK-01"],
+    "changes": [{ "field": "동작", "after": "비밀번호를 2회 틀린다", "reason": "3회면 다시 잠기므로 '0부터 다시 센다'를 확인하려면 3회 미만이어야 함" }],
+    "kept": "자동 해제 후 실패 횟수 초기화 확인", "changed": "시도 4회 → 2회. 규칙 LOCK-01에도 연결"
+  },
+  {
+    "tc": "LG-16", "kind": "modify", "author": "claude",
+    "changes": [
+      { "field": "동작", "after": "비밀번호를 3회 연속 틀린 뒤 다시 로그인한다", "reason": "잠금 기준 3회" },
+      { "field": "기대 결과", "after": "\"계정이 잠겼습니다\" 안내 문구와 남은 잠금 시간이 표시된다", "reason": "LOCK-03 v2" }
+    ],
+    "kept": "잠금 직후 안내", "changed": "5회 → 3회, 남은 잠금 시간 추가"
+  },
+  {
+    "tc": "PW-02", "kind": "modify", "author": "claude", "rules": ["LOCK-01"],
+    "changes": [{ "field": "동작", "after": "비밀번호를 재설정한 뒤 새 비밀번호를 2회 틀린다", "reason": "3회면 다시 잠기므로 초기화 확인은 3회 미만" }],
+    "kept": "재설정 후 실패 횟수 초기화", "changed": "시도 4회 → 2회. 규칙 LOCK-01에도 연결"
+  },
+  {
+    "tc": "AD-02", "kind": "modify", "author": "claude", "rules": ["LOCK-01"],
+    "changes": [{ "field": "기대 결과", "after": "잠금 사유 '비밀번호 3회 실패'가 표시된다", "reason": "잠금 기준 3회" }],
+    "kept": "관리자 화면의 잠금 사유 표시", "changed": "5회 → 3회. 규칙 LOCK-01에도 연결"
+  },
+  {
+    "tc": "LG-13", "kind": "undecided", "author": "claude",
+    "undecidedReason": "비밀번호 표시 아이콘은 잠금 정책과 관계없어 보임. LOCK-01 연결이 잘못된 것인지, 다른 규칙이 필요한지 사람이 판단"
+  },
+  {
+    "tc": "LG-17", "kind": "add", "author": "claude", "rules": ["LOCK-01"],
+    "changes": [
+      { "field": "대분류", "after": "로그인", "reason": "새 TC" },
+      { "field": "중분류", "after": "잠금", "reason": "새 TC" },
+      { "field": "사전 조건", "after": "정상 계정", "reason": "새 TC" },
+      { "field": "동작", "after": "비밀번호를 3회 연속 틀린 뒤 올바른 비밀번호로 로그인한다", "reason": "3회 경계에서 잠긴 뒤 올바른 비밀번호도 막히는지 확인하는 TC가 없음" },
+      { "field": "기대 결과", "after": "계정이 잠겨 로그인되지 않는다", "reason": "LOCK-01 v2" }
+    ],
+    "kept": "", "changed": "LOCK-01 v2 경계 TC 추가"
+  }
+]

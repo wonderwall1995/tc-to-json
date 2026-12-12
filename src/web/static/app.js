@@ -88,7 +88,7 @@ function markStale() {
 }
 
 // ---------- views ----------
-const VIEW_NAMES = { rows: "행", health: "Health", preview: "Preview", coverage: "Coverage", rules: "규칙 영향", sources: "Suite·시트" };
+const VIEW_NAMES = { rows: "행", health: "Health", preview: "Preview", coverage: "Coverage", rules: "규칙 영향", proposals: "수정안", sources: "Suite·시트" };
 
 function showView(name) {
   S.view = name;
@@ -100,6 +100,7 @@ function showView(name) {
   if (name === "health") renderHealth();
   if (name === "coverage") guard("Coverage", loadCoverage);
   if (name === "rules") guard("규칙 영향", loadRulesView);
+  if (name === "proposals") guard("수정안", loadProposals);
 }
 
 // ---------- view header (between app.header and the view) ----------
@@ -434,6 +435,92 @@ async function rulesApply() {
   await loadTcs();
 }
 
+// ---------- proposals (src/proposals.ts) ----------
+// Reviewed whole: approve (After may be corrected first) writes local JSON; reject leaves it.
+// "판단 보류" is work left for a person, never approvable.
+const KIND_LABEL = { modify: "수정", add: "추가", deprecate: "폐기", "no-change": "변경 없음", undecided: "판단 보류" };
+const AUTHOR_LABEL = { human: "사람", claude: "Claude", codex: "Codex" };
+
+async function loadProposals() {
+  S.proposals = await api("GET", `${src()}/proposals`);
+  renderProposals();
+}
+
+function proposalState(p) {
+  if (p.status === "applied") return ["applied", `적용됨 · ${p.review.by} · ${p.review.at}`];
+  if (p.status === "rejected") return ["rejected", `거절됨 · ${p.review.by} · ${p.review.at}`];
+  if (p.kind === "undecided") return ["undecided", "판단 보류 (남은 일)"];
+  if (p.blockers.length) return ["blocked", "적용 불가"];
+  return ["ready", "검토 대기"];
+}
+
+function renderProposals() {
+  const d = S.proposals;
+  if (!d) return;
+  const all = $("prop-filter").value === "all";
+  const states = d.proposals.map((p) => proposalState(p)[0]);
+  const n = (s) => states.filter((x) => x === s).length;
+  fill($("prop-chips"),
+    chip("검토 대기", n("ready"), "st-update"), chip("적용 불가", n("blocked"), "st-conflict"), chip("판단 보류", n("undecided"), "st-held"),
+    chip("적용됨", n("applied"), "st-add"), chip("거절됨", n("rejected"), "st-del"));
+  const shown = d.proposals.filter((p) => all || p.status === "open");
+  fill($("prop-list"), shown.length ? shown.map(proposalCard) : h("p", { class: "muted" }, all ? "수정안이 없습니다. CLI propose <초안.json> --apply로 만듭니다." : "열린 수정안이 없습니다."));
+  fill($("prop-issues"), d.issues.map((x) => h("li", {}, x)));
+}
+
+function proposalCard(p) {
+  const [state, label] = proposalState(p);
+  const editable = state === "ready";
+  const inputs = new Map();
+  const note = h("input", { type: "text", placeholder: "메모 (선택)", "data-ui-id": "proposals.reviewNote" });
+  const decide = (action) => guard(`${p.tc} 수정안 ${action === "approve" ? "승인" : "거절"}`, async () => {
+    const edits = {};
+    for (const [field, el] of inputs) {
+      const c = p.changes.find((x) => x.field === field);
+      if (el.value !== c.after) edits[field] = el.value;
+    }
+    await api("POST", `${src()}/proposals/${enc(p.id)}/${action}`, action === "approve" ? { edits, note: note.value.trim() } : { note: note.value.trim() });
+    if (action === "approve") markStale();
+    await loadTcs();
+    return action === "approve" ? "로컬 JSON 반영, 시트는 Preview → 적용" : undefined;
+  });
+  return h("div", { class: `prop prop-${state}`, "data-ui-id": "proposals.item", "data-ui-instance": p.id },
+    h("div", { class: "prop-head" },
+      h("span", { class: `badge kind-${p.kind}` }, KIND_LABEL[p.kind]), " ",
+      p.exists ? h("button", { type: "button", class: "link", onclick: () => select(p.tc) }, p.tc) : h("strong", {}, p.tc),
+      p.base.rev !== null ? h("span", { class: "muted" }, ` r${p.base.rev} 기준`) : null,
+      h("span", { class: "muted" }, ` · 작성 ${AUTHOR_LABEL[p.author] ?? p.author} · ${p.createdAt.slice(0, 16).replace("T", " ")}`),
+      h("span", { class: `prop-state ps-${state}` }, label),
+    ),
+    p.rules.length ? h("div", { class: "muted" }, "규칙: ", p.rules.map((r) => `${r.id} ${r.from === null ? "연결 없음" : `r${r.from}`} → r${r.to}`).join(", ")) : null,
+    p.kept ? h("div", {}, h("b", {}, "유지한 의도 "), p.kept) : null,
+    p.changed ? h("div", {}, h("b", {}, p.kind === "deprecate" ? "폐기 이유 " : "바뀐 의도 "), p.changed) : null,
+    p.undecidedReason ? h("div", { class: "banner warn" }, h("b", {}, "판단 보류: "), p.undecidedReason) : null,
+    p.changes.length ? h("table", { class: "grid diff" },
+      h("thead", {}, h("tr", {}, h("th", {}, "필드"), h("th", {}, "Before"), h("th", {}, editable ? "After (고칠 수 있음)" : "After"), h("th", {}, "이유"))),
+      h("tbody", {}, p.changes.map((c) => {
+        const edited = (p.review?.edited ?? []).find((e) => e.field === c.field);
+        let after = c.after;
+        if (editable) {
+          const ta = h("textarea", { rows: Math.min(6, Math.max(2, c.after.split("\n").length)), "data-ui-id": "proposals.after" });
+          ta.value = c.after;
+          inputs.set(c.field, ta);
+          after = ta;
+        }
+        return h("tr", {}, h("td", {}, c.field), h("td", { class: "before" }, c.before || h("span", { class: "muted" }, "(빈 칸)")),
+          h("td", { class: "after" }, after, edited ? h("div", { class: "muted" }, `제안은 "${edited.proposed}"였고 검토자가 고침`) : null), h("td", {}, c.reason));
+      })),
+    ) : null,
+    p.blockers.length && p.kind !== "undecided" ? h("ul", { class: "issues" }, p.blockers.map((b) => h("li", {}, b))) : null,
+    p.review?.note ? h("div", { class: "muted" }, `메모: ${p.review.note}`) : null,
+    p.status === "open" ? h("div", { class: "prop-actions" },
+      note,
+      h("button", { type: "button", class: "primary", disabled: !editable, "data-ui-id": "proposals.approve", title: editable ? "통째로 승인해 로컬 JSON에 반영" : "적용할 수 없는 수정안", onclick: () => decide("approve") }, "승인(반영)"),
+      h("button", { type: "button", "data-ui-id": "proposals.reject", onclick: () => decide("reject") }, "거절"),
+    ) : null,
+  );
+}
+
 async function loadState() {
   S.state = await api("GET", "/state");
   renderSourceList();
@@ -525,6 +612,7 @@ async function loadTcs() {
   renderDirty();
   if (covOn()) await loadCoverage();
   if (S.view === "rules") await loadRulesView();
+  if (S.view === "proposals") await loadProposals();
 }
 
 // ---------- rows ----------
@@ -938,6 +1026,7 @@ $("filter").addEventListener("input", renderRows);
 $("health-filter").addEventListener("change", renderHealth);
 $("rules-preview").addEventListener("click", () => guard("규칙 탭 Preview", rulesPreview));
 $("rules-apply").addEventListener("click", () => guard("규칙 적용", rulesApply));
+$("prop-filter").addEventListener("change", renderProposals);
 for (const id of ["cov-a", "cov-b"]) $(id).addEventListener("change", () => {
   S.cov[id === "cov-a" ? "a" : "b"] = $(id).value;
   if (S.cov.a === S.cov.b) S.cov[id === "cov-a" ? "b" : "a"] = S.state.axes.find((x) => x !== $(id).value) ?? "";

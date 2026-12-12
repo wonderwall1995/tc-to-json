@@ -27,6 +27,7 @@ import { checkDeclaration, coverage, readNotApplicable, setNotApplicable } from 
 import { conflictText, diagnose, summarize, type Health } from "./health.ts";
 import { expand, type Fragments } from "./fragments.ts";
 import { isDeprecated, parseContext, requirementsOf } from "./context.ts";
+import { anchorDrafts, approve, blockers, KIND_LABEL, ProposalStore, reject, type Proposal } from "./proposals.ts";
 import { applyRestore, changedFields, HistoryStore, planRestore, type RestorePlan, type Revision } from "./history.ts";
 import { applyInit, planInit, planRename, planSetHeader } from "./init.ts";
 import type { Fields } from "./model.ts";
@@ -64,6 +65,13 @@ const USAGE = `사용법: node src/cli.ts <명령> [--config tc-to-json.config.j
   review <TC> [--rule 규칙] [--apply] [--by 이름]  '변경 없음' 확인: 연결의 검토 버전을 현재 버전으로(맥락 변경이라 TC Revision이 오름)
   link-candidates [--min 0.3] [--all]  규칙 내용과 TC 내용의 키워드 일치로 연결 후보(LLM 없음, 승인은 link). --all: 연결 있는 TC도
   rules-eval <정답표.json> [--min 0.3]  정답표 대비 연결 기반 영향 식별의 맞힘·누락·오탐과 연결 후보 재현율(기준선)
+
+수정안(<Suite dataDir>/proposals/, 사람·Claude·Codex가 쓴 초안을 고정해 두고 통째로 승인·거절)
+  propose <초안.json> [--apply]  초안(객체 또는 배열: tc·kind·author·changes[{field, after, reason}]·rules·kept·changed·undecidedReason)에
+                           지금 TC의 Revision·내용 해시·before와 규칙 버전을 채워 수정안으로 저장. kind: modify·add·deprecate·no-change·undecided
+  proposals [--all]        열린 수정안과 지금 적용 가능한지(--all: 적용·거절된 것도)
+  approve <수정안 ID> [--apply] [--by 이름]  통째 승인 = 로컬 JSON에 반영(규칙 검토 버전도 갱신). 수정안 이후 TC·규칙이 바뀌었으면 거부
+  reject <수정안 ID> [--reason 메모] [--by 이름]  거절(JSON은 그대로)
 
   --source <key>           sources 중 하나만 대상으로(set-header·rename-column은 source가 여럿이면 필수)
   --by <이름>              검토자 이름(기본: 설정 파일 폴더의 Git user.name)`;
@@ -374,6 +382,65 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  if (cmd === "propose") {
+    const [draftPath] = rest;
+    if (!draftPath) {
+      console.log(USAGE);
+      return 1;
+    }
+    const src = oneSource(cfg, sourceKey);
+    const ctx = { cfg, src, rules: cfg.rules ? await loadRules(cfg.rules) : undefined };
+    const { proposals, errors } = await anchorDrafts(ctx, parseJson(await readFile(draftPath, "utf8")));
+    for (const p of proposals) printProposal(p, []);
+    for (const e of errors) console.log(`거절 초안 #${e.index + 1} (${e.tc}): ${e.error}`);
+    console.log(`수정안 ${proposals.length}개${errors.length ? ` · 만들지 못한 초안 ${errors.length}개` : ""}`);
+    if (!values.apply) return preview();
+    const store = new ProposalStore(src.dataDir);
+    for (const p of proposals) await store.write(p);
+    console.log(`저장: ${store.dir} (${proposals.map((p) => p.id).join(", ")})`);
+    return errors.length ? 2 : 0;
+  }
+
+  if (cmd === "proposals" || cmd === "approve" || cmd === "reject") {
+    const rules = cfg.rules ? await loadRules(cfg.rules) : undefined;
+    const found: Array<{ src: Source; p: Proposal }> = [];
+    for (const src of selectSources(cfg, sourceKey)) {
+      const { proposals, issues } = await new ProposalStore(src.dataDir).list();
+      issues.forEach((i) => console.log(`주의 [${sourceLabel(src)}] ${i}`));
+      for (const p of proposals) found.push({ src, p });
+    }
+    if (cmd === "proposals") {
+      const shown = found.filter((f) => values.all || f.p.status === "open");
+      console.log(`수정안 ${shown.length}개${values.all ? "" : " (열린 것만: --all로 전부)"}`);
+      for (const { src, p } of shown) {
+        if (multi) console.log(`[${sourceLabel(src)}]`);
+        printProposal(p, p.status === "open" ? await blockers({ cfg, src, rules }, p) : []);
+      }
+      return 0;
+    }
+    const [pid] = rest;
+    const hit = found.filter((f) => f.p.id === pid);
+    if (!pid || hit.length !== 1) {
+      console.error(pid ? `수정안 "${pid}" ${hit.length === 0 ? "없음" : "이 여러 Suite에 있음(--source)"}` : USAGE);
+      return 1;
+    }
+    const { src, p } = hit[0]!;
+    const ctx = { cfg, src, rules };
+    const by = await reviewer(values.by as string | undefined, values.config as string);
+    if (cmd === "reject") {
+      await reject(ctx, p, by, (values.reason as string | undefined) ?? "");
+      console.log(`거절: ${p.id} (${p.tc}). JSON은 그대로입니다.`);
+      return 0;
+    }
+    const stop = await blockers(ctx, p);
+    printProposal(p, stop);
+    if (stop.length) return 3;
+    if (!values.apply) return preview();
+    const done = await approve(ctx, p, by);
+    console.log(`승인·반영: ${done.proposal.id} → JSON ${p.tc}. 시트에는 다음 sync --apply가 반영합니다.`);
+    return 0;
+  }
+
   if (cmd === "link-candidates" || cmd === "rules-eval") {
     const index = await requireRules(cfg);
     const contextColumn = requireContext(cfg);
@@ -651,6 +718,19 @@ function revLabel(r: Revision): string {
   if (r.kind === "restore") return `r${r.rev} 복원(r${r.from})`;
   const via = { json: "JSON", sheet: "시트", both: "양쪽", baseline: "기준" }[r.via ?? "both"];
   return `r${r.rev}(${via})`;
+}
+
+function printProposal(p: Proposal, stop: string[]): void {
+  const state = p.status === "open" ? (stop.length ? "적용 불가" : "검토 대기") : p.status === "applied" ? `적용됨(${p.review?.by}, ${p.review?.at})` : `거절됨(${p.review?.by}, ${p.review?.at})`;
+  const base = p.base.rev === null ? "" : ` r${p.base.rev}`;
+  console.log(`${p.id}  ${KIND_LABEL[p.kind]}  ${p.tc}${base}  작성 ${p.author}  ${state}`);
+  for (const r of p.rules) console.log(`  규칙 ${r.id} ${r.from === null ? "연결 없음" : `r${r.from}`} → r${r.to}`);
+  for (const c of p.changes) console.log(`  [${c.field}] ${JSON.stringify(c.before)} → ${JSON.stringify(c.after)}  이유: ${c.reason}`);
+  if (p.kept) console.log(`  유지한 의도: ${p.kept}`);
+  if (p.changed) console.log(`  바뀐 의도: ${p.changed}`);
+  if (p.undecidedReason) console.log(`  판단 보류: ${p.undecidedReason}`);
+  for (const e of p.review?.edited ?? []) console.log(`  검토자가 고친 After: ${e.field} (제안: ${JSON.stringify(e.proposed)})`);
+  for (const s of stop) if (p.status === "open") console.log(`  ✕ ${s}`);
 }
 
 async function requireRules(cfg: Config): Promise<RuleIndex> {

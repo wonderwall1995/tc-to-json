@@ -1,5 +1,15 @@
 # 인수인계
 
+## 2026-12-13 Claude — REQ-0013 커밋·푸시, REQ-0014 수정안 검토·적용 완료
+
+- 활성 작업·세션: [REQ-0014](tasks/REQ-0014/README.md) 완료, 세션 [2026-12-12_213638_UTC_claude_de40a73b](tasks/REQ-0014/sessions/2026-12-12_213638_UTC_claude_de40a73b.md). 다음 후보는 REQ-0015(LLM 호출 여부 논의, 아직 기록 없음).
+- 기준: `main`, HEAD `870e79d`(REQ-0013 커밋, 사용자 요청으로 origin/main 푸시 완료 `5aed946..870e79d`, Claude trailer 확인). 그 뒤 변경은 모두 미커밋.
+- 변경(미커밋): 새 `src/proposals.ts`·`test/proposals.test.ts`·`examples/lockout/proposals.draft.json`·REQ-0014 세션·unverified, 수정 `src/cli.ts`(propose·proposals·approve·reject)·`src/web/server.ts`·`src/web/static/*`('수정안' 화면)·README·decisions·context, REQ-0013 세션 기록(커밋·푸시 결과).
+- 결정: decisions 2026-12-13 '수정안 형식·저장', '수정안 검토·적용'(초안 + propose가 기준 고정, 승인 = 통째 적용·로컬 JSON만, TC 내용·Revision·규칙 버전이 바뀌면 거부).
+- 검증: `pnpm test` 92개 통과·skip 0, `pnpm typecheck` exit 0, 하네스 `verify projects/tc-to-json` exit 0(test·typecheck·security passed).
+- 실제 동작: 합성 표본으로 CLI(propose→승인→손으로 TC 수정 후 승인 거부·JSON 그대로→거절)와 headless Edge '수정안' 화면(After 수정 승인·거절·판단 보류 비활성, 오류 0) 확인. 시험으로 13개 승인 후 다시 볼 TC가 판단 보류 LG-13만 남고 sync가 시트에 반영됨을 확인.
+- 미검증: [REQ-0014 목록](tasks/REQ-0014/unverified.md), [REQ-0013 목록](tasks/REQ-0013/unverified.md). 실제 Google Sheets, 다수 Suite·대량, After 품질 채점 없음.
+- 다음 시작점: 사용자 요청 시 `(REQ-0014)` 커밋(REQ-0013 세션 기록 갱신 포함)·푸시. Codex 검토 제안. `data/snapshots/` 커밋 여부 미정.
 ## 2026-12-13 Claude — REQ-0013 규칙 근거·TC 연결·영향 식별 완료
 
 - 활성 작업·세션: [REQ-0013](tasks/REQ-0013/README.md) 완료, 세션 [2026-12-12_210905_UTC_claude_0660050c](tasks/REQ-0013/sessions/2026-12-12_210905_UTC_claude_0660050c.md). 다음은 [REQ-0014](tasks/REQ-0014/README.md)(수정안·검토·적용, 정의만 됨).

@@ -191,7 +191,7 @@ CED 기반 STALE은 TC를 고쳐 sync하면(새 Revision) 또는 맥락에 `revi
 
 ## 규칙과 영향
 
-규칙(기획·정책)이 바뀌었을 때 다시 볼 TC를 찾는다. 수정안 작성·검토·적용은 다음 단계(REQ-0014)다.
+규칙(기획·정책)이 바뀌었을 때 다시 볼 TC를 찾는다. 고치는 일은 아래 "수정안".
 
 1. 설정에 규칙 탭을 추가하고 `init --apply`로 탭·헤더를 만든다. 규칙은 TC 시트와 다른 탭에 한 행씩 적는다(TC 시트에는 규칙 ID 열을 두지 않는다).
 
@@ -219,3 +219,20 @@ node src/cli.ts rules-eval examples/lockout/answers.json --config <폴더>/confi
 ```
 
 기준선(2026-12-13): 정답 영향 TC 10개 중 맞힘 5·누락 5·오탐 3(재현율 50%, 정밀도 63%). 누락은 연결 없음 2·다른 규칙에만 연결 3, 오탐은 연결은 맞지만 바꿀 필요 없는 TC 2·잘못 연결 1. 연결이 없거나 틀린 영향 TC 5개 중 3개는 키워드 후보에 정답 규칙이 나왔다. 표본과 정답표를 같은 작성자(Claude)가 만들었으므로 자기 채점이며 실제 TC에서의 성능을 뜻하지 않는다.
+
+## 수정안 (회복)
+
+깨지거나 오래된 TC를 현재 규칙에 맞게 고치는 제안을 사람이 통째로 승인·거절한다. 제안은 사람이나 대화 중의 Claude·Codex가 쓴다(도구가 LLM을 부르지는 않음).
+
+1. 초안(JSON 객체 또는 배열)을 쓴다. 필드: `tc`, `kind`(`modify` 수정 · `add` 추가 · `deprecate` 폐기 · `no-change` 변경 없음 · `undecided` 판단 보류), `author`(`human`·`claude`·`codex`), `changes: [{field, after, reason}]`(수정·추가만, 이유 필수, `before`를 적으면 지금 값과 같아야 함), `rules`(규칙 ID, 생략하면 TC 연결 중 검토 버전이 뒤처진 것), `kept`(유지한 의도), `changed`(바뀐 의도, 폐기 이유), `undecidedReason`(판단 보류 이유). ID·맥락·실행 값 열은 바꾸지 않는다.
+2. `propose <초안.json> --apply`가 지금 TC의 Revision·내용 해시·before와 규칙 버전(`from` 검토 버전 → `to` 현재 버전)을 채워 `<Suite dataDir>/proposals/<ID>.json`(Git 포함)에 둔다.
+3. 대시보드 '수정안' 화면(또는 `proposals`·`approve`·`reject`)에서 Before/After와 이유를 보고 **통째로** 승인하거나 거절한다. 승인 전에 After를 고칠 수 있고, 고친 내용은 수정안에 남는다. 판단 보류는 승인할 수 없고 남은 일로 보인다.
+4. 승인하면 로컬 JSON에만 쓴다: 수정은 필드, 추가는 새 TC, 폐기는 맥락 `status: "deprecated"`와 `reason`, 변경 없음은 그대로. 모두 맥락 `requirements`의 검토 버전을 `to`로, 검토자(Git `user.name`)·날짜와 함께 올린다. 시트에는 기존 Preview → 적용(`sync --apply`)으로 나간다.
+5. **거부**: 수정안을 만든 뒤 대상 TC의 내용·Revision이 바뀌었거나, 규칙 버전이 바뀌었거나, 추가할 ID가 생겼으면 적용하지 않는다(아무것도 쓰지 않음). 최신 TC로 초안을 다시 쓴다.
+
+합성 표본에는 Claude가 쓴 초안 14개(`examples/lockout/proposals.draft.json`: 수정 10·변경 없음 2·판단 보류 1·추가 1)가 있다. 모두 승인하면 '다시 볼 TC'는 판단 보류한 LG-13만 남는다.
+
+```powershell
+node src/cli.ts propose examples/lockout/proposals.draft.json --apply --config <폴더>/config.json
+node src/cli.ts proposals --config <폴더>/config.json
+```

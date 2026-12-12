@@ -32,6 +32,7 @@
           <button data-view="health" data-ui-id="sidebar.views.health">Health</button>
           <button data-view="coverage" data-ui-id="sidebar.views.coverage">Coverage</button>
           <button data-view="rules" data-ui-id="sidebar.views.rules">규칙 영향</button>
+          <button data-view="proposals" data-ui-id="sidebar.views.proposals">수정안</button>
           <button data-view="sources" data-ui-id="sidebar.views.sources">Suite·시트</button>
         </nav>
       </div>
@@ -106,6 +107,19 @@
           <h3>규칙</h3>
           <div class="table-wrap" data-ui-id="rules.table"><table id="rules-table" class="grid"></table></div>
           <ul id="rules-issues" class="issues" data-ui-id="rules.issues"></ul>
+        </section>
+
+        <section id="view-proposals" class="view" data-ui-id="view.proposals">
+          <div class="toolbar">
+            <select id="prop-filter" data-ui-id="proposals.filter" aria-label="수정안 거르기">
+              <option value="open">열린 수정안</option>
+              <option value="all">전체</option>
+            </select>
+            <span class="muted" data-ui-id="proposals.note">수정안은 통째로 승인·거절합니다. 승인 전에 After를 고칠 수 있고, 승인하면 로컬 JSON에만 씁니다(시트는 Preview → 적용). 수정안을 만든 뒤 TC나 규칙이 바뀌었으면 적용하지 않습니다.</span>
+          </div>
+          <div id="prop-chips" class="chips" data-ui-id="proposals.summary"></div>
+          <div id="prop-list" data-ui-id="proposals.list"></div>
+          <ul id="prop-issues" class="issues" data-ui-id="proposals.issues"></ul>
         </section>
 
         <section id="view-sources" class="view" data-ui-id="view.sources">
