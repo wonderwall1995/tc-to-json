@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { executionColumnsOf, loadConfig, selectSources, sourceLabel, type Config, type Source } from "./config.ts";
 import { BROKEN, checkRefs, loadCed, lookupRefs } from "./ced.ts";
 import { coverage } from "./coverage.ts";
+import { conflictText, diagnose, summarize, type Health } from "./health.ts";
 import { expand, type Fragments } from "./fragments.ts";
 import { parseContext } from "./context.ts";
 import { applyRestore, changedFields, HistoryStore, planRestore, type RestorePlan, type Revision } from "./history.ts";
@@ -25,6 +26,8 @@ const USAGE = `사용법: node src/cli.ts <명령> [--config tc-to-json.config.j
   coverage <축A> <축B>     로컬 JSON을 두 축으로 교차해 빈 칸(누락 후보)을 보여 줌
   ced-check                맥락 열의 db·ced 참조를 ced/ 노트와 대조(없는 노트·CED에 없는 컬럼·보류 노트)
   refs <컬럼|테이블|노트>   역조회: table.column·table·CED 키(또는 제품/키)에 걸린 TC(직접·노트 경유)
+  health [--sheet] [--all] TC 품질 상태 진단(DEPRECATED·BROKEN·CONFLICTED·STALE·UNVERIFIED·VALID). Pass/Fail과 별개.
+                           --sheet: 시트를 읽어 충돌까지(쓰지 않음), --all: VALID도 나열. BROKEN·CONFLICTED가 있으면 종료 코드 2
   show <ID>                TC 하나를 조각(@참조)을 펼쳐 보여 줌 (여러 source에 같은 ID면 <key>/<ID>)
   history <ID> [--rev N]   TC Revision 목록(바뀐 정의 필드), --rev로 한 Revision의 내용
   serve [--port 4317] [--dev]  로컬 대시보드(--dev: UI 검사기 포함)(127.0.0.1): 행·JSON 보기, JSON 편집, Preview, 적용, 이력·restore, 탭 등록·해제, 탭·헤더 준비
@@ -86,6 +89,8 @@ async function main(): Promise<number> {
       rev: { type: "string" },
       port: { type: "string", default: "4317" },
       dev: { type: "boolean", default: false },
+      sheet: { type: "boolean", default: false },
+      all: { type: "boolean", default: false },
       "allow-deletes": { type: "string" },
       "allow-clears": { type: "string" },
     },
@@ -276,6 +281,55 @@ async function main(): Promise<number> {
     const broken = findings.filter((f) => BROKEN.has(f.kind)).length;
     console.log(`오류 ${broken} · 주의 ${findings.length - broken}`);
     return broken > 0 ? 2 : 0;
+  }
+
+  if (cmd === "health") {
+    const index = cfg.contextColumn ? await loadCed(cfg.cedDir ?? "ced") : undefined;
+    for (const i of index?.issues ?? []) console.log(`주의 CED: ${i}`);
+    let fragments: Fragments | undefined;
+    try {
+      fragments = new Map(Object.entries(parseJson(await readFile(join(cfg.dataDir, "fragments.json"), "utf8")) as Record<string, string>));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+    const rows: Array<{ name: string; health: Health }> = [];
+    for (const src of selectSources(cfg, sourceKey)) {
+      const store = new JsonStore(src.dataDir);
+      const history = new HistoryStore(src.dataDir);
+      let sheet: { conflicts: Map<string, string[]>; held: Map<string, string> } | undefined;
+      if (values.sheet) {
+        const plan = await planSync(cfg, src, await providerFor(src.spreadsheetId), store);
+        const conflicts = new Map<string, string[]>();
+        for (const c of plan.merge.conflicts) conflicts.set(c.id, [...(conflicts.get(c.id) ?? []), conflictText(c)]);
+        sheet = { conflicts, held: plan.held };
+      }
+      const { records, issues } = await store.readAll();
+      issues.forEach((i) => console.log(`주의 JSON[${sourceLabel(src)}]: ${i}`));
+      for (const [id, fields] of records) {
+        const name = multi ? `${src.key}/${id}` : id;
+        const last = (await history.read(id)).at(-1);
+        rows.push({
+          name,
+          health: diagnose({
+            name,
+            fields,
+            contextColumn: cfg.contextColumn,
+            ced: index,
+            fragments,
+            lastRevisionAt: last && last.kind !== "deleted" ? last.at : undefined,
+            sheet: sheet && { conflicts: sheet.conflicts.get(id) ?? [], held: sheet.held.get(id) },
+          }),
+        });
+      }
+    }
+    console.log(`TC ${rows.length}개 · ${summarize(rows.map((r) => r.health)).map(([s, n]) => `${s} ${n}`).join(" · ")}`);
+    if (!values.sheet) console.log("(시트를 읽지 않아 CONFLICTED는 판정하지 않음: --sheet)");
+    for (const r of rows) {
+      if (r.health.state === "VALID" && !values.all) continue;
+      console.log(`${r.health.state.padEnd(10)} ${r.name}`);
+      for (const why of r.health.reasons) console.log(`  [${why.state}] ${why.detail}`);
+    }
+    return rows.some((r) => r.health.state === "BROKEN" || r.health.state === "CONFLICTED") ? 2 : 0;
   }
 
   if (cmd === "show") {

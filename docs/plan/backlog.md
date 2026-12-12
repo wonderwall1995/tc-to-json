@@ -2,14 +2,14 @@
 
 아직 시작하지 않은 후속 작업이다. 각 항목은 시작할 때 독립 REQ로 만든다(`/req` 또는 `$req`). 근거: [추가 기획 검토](2026-12-10-additional-planning.md).
 
-완료: REQ-0002 실제 데이터 행 동기화 검증(1), REQ-0003 검사 등록(2)·변경 이력·복원(3). REQ-0004 대시보드 1차(편집·Preview·적용·이력). REQ-0005 대량 삭제 안전장치, REQ-0006 CED 참조 검증·역조회(4), REQ-0007 대시보드 2차(탭 등록·해제·init), REQ-0008 대량 필드 비우기 감지 완료(2026-12-11). 다음 후보: 5번 Health 진단.
+완료: REQ-0002 실제 데이터 행 동기화 검증(1), REQ-0003 검사 등록(2)·변경 이력·복원(3). REQ-0004 대시보드 1차(편집·Preview·적용·이력). REQ-0005 대량 삭제 안전장치, REQ-0006 CED 참조 검증·역조회(4), REQ-0007 대시보드 2차(탭 등록·해제·init), REQ-0008 대량 필드 비우기 감지 완료(2026-12-11). REQ-0011 Health 진단(5) 완료(2026-12-12, DEPRECATED는 맥락 `status`).
 
 | 순위 | 작업 | 완료의 모습 | 시작 전 정할 것 |
 | --- | --- | --- | --- |
 | ~~2~~ | (완료 REQ-0003) 검사 등록·Git 기준점 | `docs/ai/checks.json`에 `pnpm test`·`pnpm typecheck` 등록, 하네스 verify 통과, 첫 커밋 | 커밋 범위·시점(사용자 승인) |
 | ~~3~~ | (완료 REQ-0003) 변경 이력·복원 | TC Revision(정의 필드만 기준)과 History 저장, 특정 시점으로 복원. Base(병합용)와 History(복원용) 분리. JSON에 Schema Version | 결과 열처럼 실행 값인 열의 지정 방식, History 저장 위치(도구 관리 파일 vs Git) |
 | ~~4~~ | (완료 REQ-0006) CED 참조 검증·역조회 | `ced/<제품>/` 노트와 맥락 `db`·`ced` 대조(없는 참조 보고), "이 컬럼·노트에 걸린 TC" 역조회 | 실제 CED 파일 복사 |
-| 5 | TestCase Health 진단 | VALID·STALE·BROKEN·CONFLICTED·UNVERIFIED·DEPRECATED를 진단으로 산출, Pass/Fail과 분리, 사람이 관리할 필드를 늘리지 않음 | DEPRECATED·"적용 대상 아님"처럼 사람만 아는 사실을 어디에 표시할지 |
+| ~~5~~ | (완료 REQ-0011) TestCase Health 진단 | VALID·STALE·BROKEN·CONFLICTED·UNVERIFIED·DEPRECATED를 진단으로 산출, Pass/Fail과 분리, 사람이 관리할 필드를 늘리지 않음 | DEPRECATED·"적용 대상 아님"처럼 사람만 아는 사실을 어디에 표시할지 |
 | 6 | 변경 영향 분석·수정 제안 | 외부 변경 → 영향 TC 식별 → 진단 → 근거·Before/After Diff를 가진 수정안 → 사람 승인 → 동기화 | 감지 대상(CED, 대상 저장소 diff) |
 
 ## 2026-12-11 개정 (REQ-0009 대시보드 점검 결과)
@@ -21,7 +21,7 @@
 | SQLite 색인 기반 | `node:sqlite`로 `data/.index/`(Git 제외)에 JSON에서 재생성 가능한 색인. 검색·coverage·맥락 역조회를 SQL로 | 합의: JSON·Git이 원본, SQLite는 파생(Postgres·Prisma는 공유 서버 필요 시). 정할 것: 갱신 시점(시작 시·쓰기 후) |
 | Suite 스냅샷(저장) | 헤더 '저장'으로 현재 Suite를 기록, 비교·되돌리기, 좌측 하단 레드닷 | 합의: 로컬 JSON 기준, 최대 10개(오래된 것 자동 삭제, 고정 보존), 레드닷 = 마지막 저장 이후 변경. 정할 것: 스냅샷 이름·되돌리기 범위 |
 | 행 순서(드래그 앤 드롭) | 표에서 행을 끌어 순서를 바꾸고 시트 행 위치까지 반영 | 정할 것: 화면 순서만 vs 시트 반영(순서 파일·충돌 규칙) |
-| TC 정보 확장 | 목적(의도)·상태(사용 중/폐기/적용 대상 아님) 등 | 정할 것: 항목, 시트 열 vs 맥락 JSON. backlog 5(Health)의 'DEPRECATED 표시 위치'와 같은 결정 |
+| TC 정보 확장 | 목적(의도)·상태(사용 중/폐기/적용 대상 아님) 등 | 상태(폐기)는 REQ-0011에서 맥락 `status`로 결정. 남은 것: 목적 등 다른 항목 |
 | 남은 확인 모달 | 적용·restore·init·Suite 해제의 브라우저 기본 확인창을 모달로 | 작은 정리 |
 
 함께 남은 후보(순위 미정):

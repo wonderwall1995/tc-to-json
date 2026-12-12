@@ -111,7 +111,7 @@ function toRecord(data: unknown): { id: string; fields: Fields } | undefined {
   return { id, fields: out };
 }
 
-async function atomicWrite(path: string, text: string): Promise<void> {
+export async function atomicWrite(path: string, text: string): Promise<void> {
   const tmp = `${path}.tmp-${process.pid}`;
   await writeFile(tmp, text, "utf8");
   await rename(tmp, path);

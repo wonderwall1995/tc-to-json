@@ -18,6 +18,8 @@ export interface CedNote {
   appearsIn: string[];
   tables: string[];
   status: string;
+  /** frontmatter `updated` as written (ISO time); "" when absent. */
+  updated: string;
 }
 
 export interface CedIndex {
@@ -81,6 +83,7 @@ export async function loadCed(cedDir: string): Promise<CedIndex> {
         appearsIn: strings(fm.appearsIn),
         tables: strings(fm.tables),
         status: typeof fm.status === "string" ? fm.status : "",
+        updated: typeof fm.updated === "string" ? fm.updated : "",
       });
     }
   }

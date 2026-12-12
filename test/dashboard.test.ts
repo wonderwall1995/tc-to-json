@@ -383,3 +383,37 @@ test("dashboard import: preview add/update/same/invalid, apply only the previewe
     await t.cleanup();
   }
 });
+
+test("dashboard: TC list carries Health; CONFLICTED appears only after a Preview reads the sheet", async () => {
+  const t = await setup([
+    ["ID", "동작", "결과", "맥락"],
+    ["T1", "원래", "", '{"status":"deprecated"}'],
+    ["T2", "원래", "", '{"memo":"근거 없음"}'],
+  ]);
+  t.cfg.contextColumn = "맥락";
+  t.cfg.cedDir = join(t.dir, "no-ced");
+  await t.sync();
+  const dash = createDashboard(t.cfg, async () => t.provider);
+  const port = await dash.listen(0);
+  const tok = dash.token;
+  try {
+    let list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
+    const state = (id: string) => list.data.tcs.find((x: any) => x.id === id).health.state;
+    assert.equal(state("T1"), "DEPRECATED");
+    assert.equal(state("T2"), "UNVERIFIED");
+    assert.deepEqual(list.data.health, { sheetRead: false, cedNotes: 0 });
+
+    // Same cell edited on both sides -> conflict, known once the Suite is previewed.
+    await call(port, "PUT", "/api/sources/0/tcs/T2", { token: tok, body: { fields: { 동작: "JSON 수정", 결과: "", 맥락: '{"memo":"근거 없음"}' } } });
+    t.provider.sheets.get("TC")![2]![1] = "시트 수정";
+    list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
+    assert.equal(state("T2"), "UNVERIFIED");
+    await call(port, "POST", "/api/sources/0/preview", { token: tok });
+    list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
+    assert.equal(state("T2"), "CONFLICTED");
+    assert.equal(list.data.health.sheetRead, true);
+  } finally {
+    dash.server.close();
+    await t.cleanup();
+  }
+});

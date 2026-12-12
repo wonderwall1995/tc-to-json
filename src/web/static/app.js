@@ -12,7 +12,16 @@ const S = {
   tab: "json",
   preview: new Map(), // source index -> preview response
   stale: new Set(), // source indexes whose preview no longer matches local JSON
+  health: null, // {sheetRead, cedNotes} for the loaded Suite
 };
+
+// TestCase Health (src/health.ts): state of the TC itself, not the product's Pass/Fail.
+const HEALTH_ORDER = ["DEPRECATED", "BROKEN", "CONFLICTED", "STALE", "UNVERIFIED", "VALID"];
+const HEALTH_LABEL = { DEPRECATED: "폐기", BROKEN: "깨짐", CONFLICTED: "충돌", STALE: "재검토", UNVERIFIED: "근거 부족", VALID: "정상" };
+function healthBadge(health) {
+  if (!health) return null;
+  return h("span", { class: `hl hl-${health.state}`, title: health.reasons.map((r) => `[${r.state}] ${r.detail}`).join("\n") || "진단 사유 없음" }, `${health.state} · ${HEALTH_LABEL[health.state]}`);
+}
 
 // ---------- helpers ----------
 function h(tag, attrs = {}, ...kids) {
@@ -162,21 +171,30 @@ async function loadTcs() {
   const data = await api("GET", `${src()}/tcs`);
   S.tcs = data.tcs;
   S.issues = data.issues;
+  S.snapshot = data.snapshot;
+  S.health = data.health;
   if (S.selected && !S.tcs.some((t) => t.id === S.selected)) S.selected = null;
   renderRows();
   renderDetail();
   renderFooter();
+  renderDirty();
 }
 
 // ---------- rows ----------
 function renderRows() {
   const q = $("filter").value.trim().toLowerCase();
-  const tcs = S.tcs.filter((tc) => !q || tc.id.toLowerCase().includes(q) || Object.values(tc.fields).some((v) => v.toLowerCase().includes(q)));
+  const hf = $("health-filter");
+  const picked = hf.value;
+  fill(hf, h("option", { value: "" }, `Health 전체 (${S.tcs.length})`),
+    HEALTH_ORDER.map((st) => h("option", { value: st }, `${st} · ${HEALTH_LABEL[st]} (${S.tcs.filter((t) => t.health?.state === st).length})`)));
+  hf.value = picked;
+  hf.title = S.health && !S.health.sheetRead ? "CONFLICTED는 이 Suite를 Preview(시트 읽기)한 뒤에만 판정합니다" : "CONFLICTED는 마지막 Preview 기준";
+  const tcs = S.tcs.filter((tc) => (!picked || tc.health?.state === picked) && (!q || tc.id.toLowerCase().includes(q) || Object.values(tc.fields).some((v) => v.toLowerCase().includes(q))));
   const cols = columnsFor(S.tcs);
   const exec = new Set(S.state.executionColumns);
   $("row-count").textContent = `${tcs.length} / ${S.tcs.length}개`;
   fill($("rows"),
-    h("thead", {}, h("tr", {}, h("th", {}, "Rev"), cols.map((c) => h("th", { class: exec.has(c) ? "exec" : "" }, c)))),
+    h("thead", {}, h("tr", {}, h("th", {}, "Rev"), h("th", {}, "Health"), cols.map((c) => h("th", { class: exec.has(c) ? "exec" : "" }, c)))),
     h(
       "tbody",
       {},
@@ -185,6 +203,7 @@ function renderRows() {
           "tr",
           { class: tc.id === S.selected ? "sel" : "", "data-ui-instance": tc.id, onclick: () => select(tc.id), oncontextmenu: (e) => openRowMenu(e, tc.id) },
           h("td", { class: "muted" }, tc.revision ? `r${tc.revision.rev}` : "-"),
+          h("td", { "data-ui-id": "rows.health" }, healthBadge(tc.health)),
           cols.map((c) => h("td", { title: tc.fields[c] ?? "" }, tc.fields[c] ?? "")),
         ),
       ),
@@ -225,6 +244,10 @@ function renderDetail() {
   fill(box,
     h("div", { class: "detail-head" }, h("strong", {}, tc.id), h("span", { class: "muted" }, ` data/…/tcs/${tc.file}`), tc.revision ? h("span", { class: "badge" }, `r${tc.revision.rev}`) : h("span", { class: "badge dim" }, "이력 없음"),
       h("button", { type: "button", class: "detail-close", title: "닫기 (Esc)", "aria-label": "상세 닫기", "data-ui-id": "detail.close", onclick: deselect }, "×")),
+    tc.health ? h("div", { class: "health-box", "data-ui-id": "detail.health" },
+      h("div", {}, healthBadge(tc.health), h("span", { class: "muted" }, " TC 품질 상태 (제품 Pass/Fail과 별개)")),
+      tc.health.reasons.length ? h("ul", { class: "issues" }, tc.health.reasons.map((r) => h("li", {}, h("b", {}, r.state), ` ${r.detail}`))) : null,
+      S.health && !S.health.sheetRead ? h("div", { class: "muted" }, "충돌 여부는 Preview(시트 읽기) 후에 판정합니다.") : null) : null,
     h("div", { class: "tabs" }, tabs.map(([k, label]) => h("button", { class: S.tab === k ? "on" : "", "data-ui-id": `detail.tab.${k}`, onclick: () => { S.tab = k; renderDetail(); } }, label))),
     body,
   );
@@ -566,6 +589,7 @@ $("views").addEventListener("click", (e) => {
   if (v) showView(v);
 });
 $("filter").addEventListener("input", renderRows);
+$("health-filter").addEventListener("change", renderRows);
 $("new-tc").addEventListener("click", newTcModal);
 $("import").addEventListener("click", () => $("import-file").click());
 $("import-file").addEventListener("change", (e) => {
@@ -574,7 +598,14 @@ $("import-file").addEventListener("change", (e) => {
   if (files.length) importFiles(files);
 });
 $("export").addEventListener("click", exportModal);
+$("save").addEventListener("click", saveModal);
+$("dirty").addEventListener("click", saveModal);
 document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && !document.body.hasAttribute("data-inspecting")) {
+    e.preventDefault();
+    if (!MODAL.close) saveModal();
+    return;
+  }
   if (e.key !== "Escape" || document.body.hasAttribute("data-inspecting")) return;
   if (closeMenu()) return;
   if (MODAL.close) return MODAL.close();
@@ -587,6 +618,7 @@ $("run-preview").addEventListener("click", () => guard("시트 읽고 Preview", 
   S.preview.set(S.source, p);
   S.stale.delete(S.source);
   renderPreview();
+  await loadTcs(); // Health CONFLICTED comes from this Preview
 }));
 $("apply").addEventListener("click", () => {
   const p = S.preview.get(S.source);
@@ -876,4 +908,138 @@ function makeZip(files) {
   end.setUint32(12, cenSize, true);
   end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, end], { type: "application/zip" });
+}
+
+// ---------- snapshots (저장) ----------
+const fmtTime = (iso) => new Date(iso).toLocaleString();
+const diffText = (d) => [d.added && `추가 ${d.added}`, d.removed && `삭제 ${d.removed}`, d.changed && `수정 ${d.changed}`].filter(Boolean).join(" · ");
+
+function renderDirty() {
+  const st = S.snapshot;
+  const dirty = Boolean(st?.dirty);
+  $("save-dot").hidden = !dirty;
+  $("dirty").hidden = !dirty;
+  if (!dirty) return;
+  const text = st.error ? `저장 기록을 읽지 못함` : !st.latest ? "저장 기록 없음" : `저장 안 된 변경 (${diffText(st.diff)})`;
+  $("dirty-text").textContent = text;
+  $("dirty").title = st.error ? st.error : `마지막 저장 ${st.latest ? fmtTime(st.latest.at) : "없음"} · 눌러서 저장`;
+}
+
+async function saveModal() {
+  const s = S.state.sources[S.source];
+  let data;
+  try {
+    data = await api("GET", `${src()}/snapshots`);
+  } catch (e) {
+    say(`저장 목록 실패: ${e.message}`, "err");
+    return;
+  }
+  const { snapshots, max, state } = data;
+  const label = h("input", { type: "text", placeholder: "이름 (선택, 예: 릴리스 1.2 전)", maxlength: 80, autocomplete: "off" });
+  const unpinned = snapshots.filter((x) => !x.pinned);
+  const full = snapshots.length >= max;
+  const willDrop = full ? unpinned[0] : null;
+  const allPinned = full && !willDrop;
+  const save = async () => {
+    await guard("저장", async () => {
+      const r = await api("POST", `${src()}/snapshots`, { label: label.value });
+      await loadTcs();
+      return `${r.saved.label || r.saved.id} (TC ${r.saved.count}개)${r.dropped.length ? ` · 오래된 ${r.dropped.map((x) => x.label || x.id).join(", ")} 지움` : ""}`;
+    });
+  };
+  label.addEventListener("keydown", (e) => { if (e.key === "Enter" && !allPinned) { e.preventDefault(); save().then(() => MODAL.close?.()); } });
+  const latestId = snapshots.at(-1)?.id;
+  openModal({
+    id: "save",
+    title: `저장 · Suite ${s.label}`,
+    body: [
+      h("p", {}, state.dirty
+        ? (state.latest ? `마지막 저장 이후 ${diffText(state.diff)}.` : "아직 저장한 적이 없습니다.")
+        : "마지막 저장과 같습니다."),
+      h("p", { class: "muted" }, `로컬 JSON(지금 작업대 상태)을 기록합니다. 시트는 읽지 않습니다. Suite마다 최대 ${max}개, 넘으면 고정하지 않은 가장 오래된 것부터 지웁니다.`),
+      h("div", { class: "save-row" }, label),
+      willDrop ? h("p", { class: "warn" }, `${max}개가 차 있어 저장하면 "${willDrop.label || willDrop.id}"(${fmtTime(willDrop.at)})가 지워집니다.`) : null,
+      allPinned ? h("p", { class: "warn" }, `${max}개가 모두 고정돼 저장할 수 없습니다. 고정을 풀거나 하나를 지우세요.`) : null,
+      h("h3", {}, `저장 기록 ${snapshots.length}/${max}`),
+      snapshots.length ? h("ul", { class: "snap-list", "data-ui-id": "modal.save.list" }, [...snapshots].reverse().map((x) => h("li", { class: x.id === latestId ? "latest" : "", "data-ui-instance": x.id },
+        h("span", { class: "snap-name" }, `${x.pinned ? "📌 " : ""}${x.label || "(이름 없음)"}`),
+        h("span", { class: "snap-meta" }, `${fmtTime(x.at)} · TC ${x.count}개${x.id === latestId ? " · 최신" : ""}`),
+        h("span", { class: "snap-acts" },
+          h("button", { type: "button", onclick: () => compareModal(x) }, "비교"),
+          h("button", { type: "button", onclick: () => restoreModal(x) }, "되돌리기…"),
+          h("button", { type: "button", onclick: () => guard(x.pinned ? "고정 해제" : "고정", async () => { await api("POST", `${src()}/snapshots/${x.id}/pin`, { pinned: !x.pinned }); saveModal(); }) }, x.pinned ? "고정 해제" : "고정"),
+          h("button", { type: "button", class: "danger", onclick: () => removeSnapshot(x) }, "삭제"),
+        )))) : h("p", { class: "muted" }, "저장 기록이 없습니다."),
+    ],
+    actions: [{ label: "닫기" }, { label: "저장", kind: "primary", disabled: allPinned, run: save }],
+  });
+  label.focus();
+}
+
+function removeSnapshot(x) {
+  openModal({
+    id: "snapshot-delete",
+    title: "저장 기록 삭제",
+    body: [h("p", {}, `"${x.label || x.id}"(${fmtTime(x.at)})를 지웁니다.`), h("p", { class: "muted" }, "TC JSON은 바뀌지 않습니다. 커밋해 둔 기록은 Git 이력에 남습니다.")],
+    actions: [{ label: "취소", run: () => { saveModal(); return false; } }, { label: "삭제", kind: "danger", run: async () => {
+      await guard("저장 기록 삭제", async () => { await api("DELETE", `${src()}/snapshots/${x.id}`); await loadTcs(); });
+      saveModal();
+      return false;
+    } }],
+  });
+}
+
+async function compareModal(x) {
+  let d;
+  try {
+    d = await api("GET", `${src()}/snapshots/${x.id}/diff`);
+  } catch (e) {
+    say(`비교 실패: ${e.message}`, "err");
+    return;
+  }
+  const none = !d.added.length && !d.removed.length && !d.changed.length;
+  openModal({
+    id: "snapshot-diff",
+    title: `비교 · ${x.label || x.id} → 지금`,
+    body: none ? h("p", {}, "저장 당시와 같습니다.") : [
+      d.added.length ? [h("h3", {}, `그 뒤 추가된 TC ${d.added.length}`), h("ul", { class: "diff-list" }, d.added.map((id) => h("li", {}, id)))] : null,
+      d.removed.length ? [h("h3", {}, `그 뒤 없어진 TC ${d.removed.length}`), h("ul", { class: "diff-list" }, d.removed.map((id) => h("li", {}, id)))] : null,
+      d.changed.length ? [h("h3", {}, `바뀐 TC ${d.changed.length}`), d.changed.map((id) => [h("strong", {}, id),
+        h("table", { class: "grid diff" },
+          h("thead", {}, h("tr", {}, h("th", {}, "필드"), h("th", {}, "저장 당시"), h("th", {}, "지금"))),
+          h("tbody", {}, d.fields[id].map((f) => h("tr", {}, h("td", {}, f.field), h("td", { class: "before" }, f.snapshot), h("td", { class: "after" }, f.current)))))])] : null,
+    ],
+    actions: [{ label: "목록으로", run: () => { saveModal(); return false; } }, { label: "닫기" }],
+  });
+}
+
+async function restoreModal(x) {
+  let plan;
+  try {
+    plan = await api("POST", `${src()}/snapshots/${x.id}/restore`, {});
+  } catch (e) {
+    say(`되돌리기 미리 보기 실패: ${e.message}`, "err");
+    return;
+  }
+  const n = plan.restore.length + plan.rollback.length + plan.remove.length;
+  const list = (title, ids) => ids.length ? [h("h3", {}, `${title} ${ids.length}`), h("ul", { class: "diff-list" }, ids.map((id) => h("li", {}, id)))] : null;
+  openModal({
+    id: "snapshot-restore",
+    title: `되돌리기 · ${x.label || x.id}`,
+    body: n === 0 ? h("p", {}, "저장 당시와 같아 바꿀 것이 없습니다.") : [
+      h("p", {}, `로컬 JSON을 ${fmtTime(x.at)} 상태로 되돌립니다.`),
+      h("p", { class: "muted" }, "시트에는 Preview → 적용으로 나갑니다. 지워지는 TC는 다음 Preview에 '시트 행 삭제 필요'로 보입니다. 되돌리기 전에 지금 상태를 먼저 저장해 두면 다시 돌아올 수 있습니다."),
+      list("다시 생기는 TC", plan.restore),
+      list("저장 당시 내용으로 바뀌는 TC", plan.rollback),
+      list("지워지는 TC(저장 뒤 추가됨)", plan.remove),
+    ],
+    actions: [{ label: "취소", run: () => { saveModal(); return false; } }, { label: n ? `${n}개 되돌리기` : "바꿀 것 없음", kind: "danger", disabled: !n, run: () => guard("되돌리기", async () => {
+      const r = await api("POST", `${src()}/snapshots/${x.id}/restore`, { apply: true, planId: plan.planId });
+      S.selected = null;
+      markStale();
+      await loadTcs();
+      await loadState();
+      return `${r.restore.length + r.rollback.length + r.remove.length}개 반영`;
+    }) }],
+  });
 }

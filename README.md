@@ -41,6 +41,7 @@ node src/cli.ts serve --port 4400 --config <설정>   # UI 검사기 없이
 
 - **행 추가·삭제**: "새 TC"는 ID 입력 모달. 행을 우클릭하면 메뉴(열기, TC 삭제…)가 뜨고 삭제는 확인 모달을 거친다. 둘 다 로컬 JSON만 바꾸며 시트에는 Preview → 적용으로 나간다(시트 행은 자동 삭제하지 않음).
 - **불러오기**: JSON 파일을 하나 또는 여러 개 고른다. 파일마다 TC 하나(`{schemaVersion?, id, fields}`) 또는 그 배열. 확인 모달에 파일별 추가·수정(바뀌는 필드)·같음·건너뜀(이유)이 나오고, 확인하면 현재 Suite의 로컬 JSON에 쓴다. 수정은 파일 내용으로 TC 전체를 바꾼다. 미리 본 뒤 JSON이 바뀌었으면 쓰지 않는다.
+- **저장(스냅샷)**: 헤더 "저장"(Ctrl+S)으로 현재 Suite의 로컬 JSON 상태를 이름(선택)과 함께 기록한다. 시트는 읽지 않으므로 Preview → 적용 직후에 저장하면 시트와 같은 상태다. Suite마다 최대 10개, 넘으면 고정(📌)하지 않은 가장 오래된 것부터 지운다(모두 고정이면 저장 거절). 마지막 저장 이후 TC가 추가·삭제·수정되면 왼쪽 아래 Footer와 저장 버튼에 빨간 점이 켜진다(빈 칸·키 순서 차이는 변경 아님). 저장 목록에서 비교(저장 당시 → 지금, 필드별), 되돌리기(로컬 JSON을 그 상태로: 다시 생김·되돌림·지움을 미리 본 뒤 적용, 시트는 다음 Preview → 적용), 고정, 삭제. 위치: `<dataDir>/snapshots/`(`index.json`, `<id>.json` = ID→내용 해시, `objects/<해시>.json` = 내용, 같은 내용은 한 번만), Git에 커밋하는 원본.
 - **내보내기**: 모달에서 "현재 시트에 반영"(Preview를 만들어 보여 주고, 시트 쓰기는 Preview의 '적용'에서) 또는 "ZIP 파일로 JSON 다운로드"(현재 Suite의 TC를 저장 형식 그대로 `<suite>/<ID>.json`으로 묶음, 불러오기로 되가져올 수 있음). 글꼴은 저장소에 포함한 Pretendard(`src/web/static/fonts/`, SIL OFL 1.1, 라이선스 동봉)이며 외부 요청이 없다.
 
 - **행**: 탭의 TC를 표로 본다(Preview 후에는 시트 열 순서). 행을 고르면 오른쪽 사이드바에 JSON(저장 형식), 펼친 보기(조각·맥락), 편집(열별 양식 또는 JSON 원문), 이력(Revision·복원)을 본다. 저장·새 TC·삭제는 로컬 JSON만 바꾼다.
@@ -85,6 +86,7 @@ node src/cli.ts serve --port 4400 --config <설정>   # UI 검사기 없이
 ```
 
 - `db`: `테이블.컬럼` 목록(CED 노트의 `appearsIn`과 연결), `ced`: CED 키 노트 이름. 그 밖의 키는 자유.
+- `status`: `"active"` 또는 `"deprecated"`(검증 대상이 폐기된 TC, 이유는 `reason`에 자유롭게). `reviewedAt`: `"YYYY-MM-DD"`, CED가 바뀐 뒤 TC를 검토했지만 고칠 것이 없었을 때 적는다. 둘 다 아래 Health 진단에 쓰인다.
 - 형식이 틀리면 sync가 "주의 맥락 …"으로 알려 주지만 동기화는 막지 않는다. `show <ID>`는 맥락을 보기 좋게 펼친다.
 - 열 이름 변경: `node src/cli.ts rename-column <옛> <새> [--apply]`. 데이터는 제자리, 다음 sync에서 JSON 키도 바뀐다. 설정의 columns·axes·contextColumn은 직접 맞춘다.
 
@@ -146,3 +148,23 @@ node src/cli.ts serve --port 4400 --config <설정>   # UI 검사기 없이
 
 - `refs <질의>`: 역조회. `테이블.컬럼`이면 그 컬럼을 `db`에 둔 TC와 그 컬럼이 든 노트를 `ced`에 둔 TC, `테이블`이면 그 테이블의 컬럼을 `db`에 둔 TC, 노트 키(`키` 또는 `제품/키`)면 그 노트를 `ced`에 둔 TC와 노트의 `appearsIn` 컬럼을 `db`에 둔 TC를 보여 준다. 각 줄에 어떤 경로로 걸렸는지 표시한다.
 - 읽는 대상은 로컬 JSON이다. 시트의 최신 내용을 보려면 먼저 sync한다.
+
+## TestCase Health
+
+TC 자체의 품질 상태다. 제품 테스트 결과(Pass/Fail, `결과` 열)와는 별개이며, 사람이 따로 관리하는 열을 늘리지 않고 이미 있는 맥락·CED·조각·이력·시트 대조에서 진단한다.
+
+- CLI: `node src/cli.ts health [--sheet] [--all]`. 상태별 개수와 VALID가 아닌 TC의 사유를 보여 준다. `--sheet`는 시트를 읽어(쓰지 않음) 충돌까지 판정, `--all`은 VALID도 나열. BROKEN·CONFLICTED가 있으면 종료 코드 2.
+- 대시보드: 행 표의 Health 열과 상태 필터, TC 상세 위쪽에 사유. CONFLICTED는 그 Suite를 Preview(시트 읽기)한 뒤 마지막 Preview 기준으로 보인다.
+
+한 TC에 여러 사유가 있으면 아래 순서에서 앞선 상태를 대표로 보인다.
+
+| 상태 | 판정 |
+| --- | --- |
+| DEPRECATED | 맥락 `status: "deprecated"` |
+| BROKEN | 맥락 형식 오류, 깨진 CED 참조·대소문자 불일치(`ced-check` 오류), 정의되지 않은 `@조각`, 시트 대조에서 보류된 행 |
+| CONFLICTED | 시트를 읽었을 때 같은 칸을 양쪽에서 다르게 고친 충돌 |
+| STALE | 참조한 CED 노트(`ced` 직접 또는 `db` 컬럼이 든 노트)의 `updated`가 TC의 마지막 Revision과 `reviewedAt`보다 늦음 |
+| UNVERIFIED | 맥락에 `db`·`ced` 근거 없음, 확인 안 된·모호한 노트, CED에 없는 컬럼, CED 노트 없음, 이력·`reviewedAt`이 없어 비교 불가 |
+| VALID | 위 사유가 없음 |
+
+STALE은 TC를 고쳐 sync하면(새 Revision) 또는 맥락에 `reviewedAt`을 적으면 풀린다.

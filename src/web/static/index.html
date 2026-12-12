@@ -16,7 +16,7 @@
     <header class="top" data-ui-id="app.header">
       <div class="brand">tc-to-json <span>작업대</span></div>
       <div class="header-actions" data-ui-id="header.actions">
-        <button id="save" type="button" data-ui-id="header.save" disabled title="Suite 기록·저장: 저장 방식(SQLite) 설계 후 연결">저장</button>
+        <button id="save" type="button" data-ui-id="header.save" title="현재 Suite 상태를 스냅샷으로 저장 (Ctrl+S)">저장<span id="save-dot" class="dot" hidden></span></button>
         <button id="import" type="button" data-ui-id="header.import" title="JSON 파일을 하나 또는 여러 개 골라 현재 Suite로 가져오기">불러오기</button>
         <button id="export" type="button" data-ui-id="header.export" title="시트에 반영하거나 JSON을 ZIP으로 내려받기">내보내기</button>
         <input id="import-file" type="file" accept=".json,application/json" multiple hidden>
@@ -47,6 +47,7 @@
         <section id="view-rows" class="view on" data-ui-id="view.rows">
           <div class="toolbar">
             <input id="filter" type="search" placeholder="ID·내용 검색" data-ui-id="rows.filter">
+            <select id="health-filter" data-ui-id="rows.healthFilter" aria-label="Health 상태로 거르기"></select>
             <button id="new-tc" data-ui-id="rows.new">새 TC</button>
             <span id="row-count" class="muted" data-ui-id="rows.count"></span>
             <span class="muted hint">행을 우클릭하면 삭제할 수 있습니다.</span>
@@ -76,6 +77,7 @@
     </aside>
 
     <footer class="footer" data-ui-id="footer">
+      <button id="dirty" type="button" class="dirty" hidden data-ui-id="footer.dirty" title="저장 열기"><span class="dot"></span><span id="dirty-text"></span></button>
       <div id="status" class="status" role="status" data-ui-id="footer.status"></div>
       <div id="footer-info" class="footer-info" data-ui-id="footer.info"></div>
     </footer>

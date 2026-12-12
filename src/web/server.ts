@@ -4,12 +4,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, join, resolve } from "node:path";
 import { clearGuardOf, deleteGuardOf, executionColumnsOf, parseConfig, sourceLabel, type Config, type Source } from "../config.ts";
 import { parseContext } from "../context.ts";
+import { loadCed } from "../ced.ts";
 import { expand, type Fragments } from "../fragments.ts";
+import { conflictText, diagnose } from "../health.ts";
 import { applyRestore, changedFields, HistoryStore, planRestore } from "../history.ts";
 import { applyInit, planInit, type TabPlan } from "../init.ts";
 import type { TableProvider } from "../provider.ts";
 import type { Fields } from "../model.ts";
 import { buildPreview } from "../preview.ts";
+import { diffSnapshot, isEmptyDiff, MAX_SNAPSHOTS, SnapshotError, SnapshotStore } from "../snapshot.ts";
 import type { ProviderFor } from "../providers.ts";
 import { JsonStore, parseJson } from "../store.ts";
 import { applySync, LocalChangedError, MassClearError, MassDeleteError, planSync, readFragments, SheetChangedError, SyncBlockedError, type Plan } from "../sync.ts";
@@ -158,11 +161,16 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
     };
   }
 
-  async function listTcs(src: Source) {
+  async function listTcs(src: Source, index: number) {
     const store = new JsonStore(src.dataDir);
     const history = new HistoryStore(src.dataDir);
     const local = await store.readAll();
     const frags = await fragments();
+    const ced = cfg.contextColumn ? await loadCed(cfg.cedDir ?? "ced") : undefined;
+    // Conflicts are known only from this Suite's last Preview (the sheet is read on Preview only).
+    const held = plans.get(index)?.plan;
+    const conflicts = new Map<string, string[]>();
+    for (const c of held?.merge.conflicts ?? []) conflicts.set(c.id, [...(conflicts.get(c.id) ?? []), conflictText(c)]);
     const tcs = [];
     for (const [id, fields] of local.records) {
       const expanded: Record<string, { text: string; unknown: string[] }> = {};
@@ -179,9 +187,31 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
         expanded,
         context: ctx ? { value: ctx.value ?? null, errors: ctx.errors } : null,
         revision: last ? { rev: last.rev, kind: last.kind, at: last.at } : null,
+        health: diagnose({
+          name: id,
+          fields,
+          contextColumn: cfg.contextColumn,
+          ced,
+          fragments: frags,
+          lastRevisionAt: last && last.kind !== "deleted" ? last.at : undefined,
+          sheet: held && { conflicts: conflicts.get(id) ?? [], held: held.held.get(id) },
+        }),
       });
     }
-    return { tcs, issues: local.issues };
+    return { tcs, issues: local.issues, health: { sheetRead: Boolean(held), cedNotes: ced?.notes.length ?? 0 }, snapshot: await snapshotState(src.dataDir, local.records) };
+  }
+
+  /** For the red dot: is the current JSON different from the newest snapshot (or never saved)? */
+  async function snapshotState(dataDir: string, records: Map<string, Fields>) {
+    const snaps = new SnapshotStore(dataDir);
+    try {
+      const d = await snaps.dirty(records);
+      const count = (await snaps.list()).length;
+      if (!d) return { count, max: MAX_SNAPSHOTS, latest: null, dirty: records.size > 0, diff: null };
+      return { count, max: MAX_SNAPSHOTS, latest: d.latest, dirty: !isEmptyDiff(d.diff), diff: { added: d.diff.added.length, removed: d.diff.removed.length, changed: d.diff.changed.length } };
+    } catch (e) {
+      return { count: 0, max: MAX_SNAPSHOTS, latest: null, dirty: true, diff: null, error: (e as Error).message };
+    }
   }
 
   function checkFields(id: string, raw: unknown): Fields {
@@ -258,7 +288,61 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
       return { ok: true, kept: src.dataDir, note: `설정에서만 뺌. JSON·이력은 ${src.dataDir}에 남아 있음(다시 등록하면 이어서 씀)` };
     }
 
-    if (rest.length === 1 && rest[0] === "tcs" && method === "GET") return listTcs(src);
+    if (rest.length === 1 && rest[0] === "tcs" && method === "GET") return listTcs(src, index);
+
+    // Snapshots of this Suite's local JSON (header '저장').
+    if (rest[0] === "snapshots") {
+      const snaps = new SnapshotStore(src.dataDir);
+      try {
+        if (rest.length === 1 && method === "GET") {
+          const local = await store.readAll();
+          return { max: MAX_SNAPSHOTS, snapshots: await snaps.list(), state: await snapshotState(src.dataDir, local.records) };
+        }
+        if (rest.length === 1 && method === "POST") {
+          const body = (await readBody(req)) as { label?: unknown };
+          const local = await store.readAll();
+          if (local.unreadable.length) throw new HttpError(409, `읽지 못한 JSON이 있어 저장하지 않음: ${local.unreadable.join(", ")}`);
+          return await snaps.save(local.records, typeof body.label === "string" ? body.label : "");
+        }
+        const id = rest[1]!;
+        if (rest.length === 2 && method === "DELETE") {
+          await snaps.remove(id);
+          return { ok: true };
+        }
+        if (rest.length === 3 && rest[2] === "pin" && method === "POST") {
+          const body = (await readBody(req)) as { pinned?: unknown };
+          return await snaps.setPinned(id, body.pinned === true);
+        }
+        if (rest.length === 3 && rest[2] === "diff" && method === "GET") {
+          const local = await store.readAll();
+          const snap = await snaps.read(id);
+          const d = diffSnapshot((await snaps.manifest(id)).tcs, local.records);
+          return {
+            ...d,
+            fields: Object.fromEntries(d.changed.map((tc) => [tc, changedFields(snap.get(tc)!, local.records.get(tc)!).map((f) => ({ field: f, snapshot: snap.get(tc)![f] ?? "", current: local.records.get(tc)![f] ?? "" }))])),
+          };
+        }
+        // Restore: put local JSON back to the snapshot (re-add removed, roll back changed, delete added).
+        // Preview first; apply only the previewed plan. The sheet follows through Preview -> apply.
+        if (rest.length === 3 && rest[2] === "restore" && method === "POST") {
+          const body = (await readBody(req)) as { apply?: unknown; planId?: unknown };
+          const local = await store.readAll();
+          if (local.unreadable.length) throw new HttpError(409, `읽지 못한 JSON이 있어 되돌리지 않음: ${local.unreadable.join(", ")}`);
+          const snap = await snaps.read(id);
+          const d = diffSnapshot((await snaps.manifest(id)).tcs, local.records);
+          const planId = createHash("sha256").update(JSON.stringify([id, [...local.records].map(([k, v]) => [k, v])])).digest("hex");
+          const plan = { planId, restore: d.removed, rollback: d.changed, remove: d.added };
+          if (body.apply !== true) return plan;
+          if (body.planId !== planId) throw new HttpError(409, "미리 본 뒤 JSON이 바뀜: 아무것도 쓰지 않음. 다시 미리 보기하세요");
+          for (const tc of [...d.removed, ...d.changed]) await store.write(tc, { ...snap.get(tc)!, [cfg.idColumn]: tc });
+          for (const tc of d.added) await store.delete(tc);
+          return { ...plan, applied: true };
+        }
+      } catch (e) {
+        if (e instanceof SnapshotError) throw new HttpError(409, e.message);
+        throw e;
+      }
+    }
     if (rest.length === 1 && rest[0] === "tcs" && method === "POST") {
       const body = (await readBody(req)) as { id?: unknown; fields?: unknown };
       const id = checkId(body.id);

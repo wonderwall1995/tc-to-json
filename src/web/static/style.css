@@ -208,6 +208,24 @@ td.cell-out, .legend .cell-out { background: var(--out); }
   .detail-inner { width: auto; }
 }
 
+/* Red dot: the Suite changed since its last snapshot (or was never saved). */
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #e5484d; box-shadow: 0 0 0 2px rgba(229, 72, 77, .18); }
+#save { position: relative; }
+#save .dot { position: absolute; top: -3px; right: -3px; }
+.dirty { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; height: 20px; border: 0; background: none; color: #c0262c; font-size: 12.5px; white-space: nowrap; }
+.dirty:hover { background: #fdeaea; }
+.dirty[hidden], .dot[hidden] { display: none; }
+.snap-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.snap-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.snap-list li.latest { border-color: var(--accent); }
+.snap-list .snap-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snap-list .snap-meta { grid-column: 1; color: var(--muted); font-size: 12px; }
+.snap-list .snap-acts { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 4px; }
+.snap-list .snap-acts button { padding: 2px 8px; font-size: 12.5px; }
+.save-row { display: flex; gap: 8px; }
+.save-row input { flex: 1; }
+.diff-list { margin: 4px 0 8px; padding-left: 18px; }
+
 /* Context menu and modals. The dev UI inspector sits above all of these (z-index 1000+). */
 .ctx-menu {
   position: fixed; z-index: 90; min-width: 160px; padding: 4px; background: var(--panel);
@@ -240,3 +258,14 @@ td.cell-out, .legend .cell-out { background: var(--out); }
 .act-invalid { color: var(--conflict-ink); }
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+
+/* TestCase Health badges (src/health.ts) */
+.hl { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 12px; white-space: nowrap; }
+.hl-VALID { background: var(--add); color: var(--add-ink); }
+.hl-UNVERIFIED { background: var(--del); color: var(--del-ink); }
+.hl-STALE { background: var(--held); color: var(--held-ink); }
+.hl-CONFLICTED { background: var(--in); color: var(--in-ink); }
+.hl-BROKEN { background: var(--conflict); color: var(--conflict-ink); }
+.hl-DEPRECATED { background: var(--del); color: var(--muted); text-decoration: line-through; }
+.health-box { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.health-box .issues { margin: 6px 0 0; }
