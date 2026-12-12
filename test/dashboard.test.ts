@@ -122,7 +122,7 @@ test("dashboard: guarded API, edit → preview → apply → history → restore
     // Page carries the token; API refuses without it, from another Host, or another Origin.
     const page = await call(port, "GET", "/");
     assert.equal(page.status, 200);
-    assert.match(page.text, new RegExp(tok));
+    assert.ok(page.text.includes(tok));
     assert.equal((await call(port, "GET", "/api/state")).status, 403);
     assert.equal((await call(port, "GET", "/api/state", { token: tok, host: `evil.example:${port}` })).status, 403);
     assert.equal((await call(port, "POST", "/api/sources/0/preview", { token: tok, origin: "http://evil.example" })).status, 403);
@@ -412,6 +412,42 @@ test("dashboard: TC list carries Health; CONFLICTED appears only after a Preview
     list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
     assert.equal(state("T2"), "CONFLICTED");
     assert.equal(list.data.health.sheetRead, true);
+  } finally {
+    dash.server.close();
+    await t.cleanup();
+  }
+});
+
+test("dashboard coverage: classify this Suite's cells and declare a cell not applicable", async () => {
+  const t = await setup([
+    ["ID", "동작", "결과", "맥락", "기능", "환경"],
+    ["T1", "a", "", "", "결제", "DEV"],
+    ["T2", "a", "", "", "결제", "LIVE"],
+    ["T3", "a", "", "", "조회", "DEV"],
+    ["T4", "a", "", '{"status":"deprecated"}', "조회", "LIVE"],
+  ]);
+  t.cfg.contextColumn = "맥락";
+  t.cfg.axes = ["기능", "환경"];
+  await t.sync();
+  const dash = createDashboard(t.cfg, async () => t.provider);
+  const port = await dash.listen(0);
+  const tok = dash.token;
+  try {
+    const get = () => call(port, "GET", `/api/sources/0/coverage?a=${encodeURIComponent("기능")}&b=${encodeURIComponent("환경")}`, { token: tok });
+    let cov = await get();
+    assert.equal(cov.status, 200);
+    assert.deepEqual(cov.data.gaps, [["조회", "LIVE"]]);
+    assert.deepEqual(cov.data.deprecated, ["T4"]);
+    assert.equal((await call(port, "GET", "/api/sources/0/coverage?a=x&b=x", { token: tok })).status, 400);
+
+    const mark = await call(port, "POST", "/api/coverage/not-applicable", { token: tok, body: { axes: ["기능", "환경"], cell: ["조회", "LIVE"], reason: "운영 조회 없음", on: true } });
+    assert.equal(mark.status, 200);
+    cov = await get();
+    assert.deepEqual(cov.data.gaps, []);
+    assert.equal(cov.data.cells.find((c: any) => c.a === "조회" && c.b === "LIVE").kind, "not-applicable");
+    assert.equal((await call(port, "POST", "/api/coverage/not-applicable", { token: tok, body: { axes: ["기능"], cell: ["조회", "LIVE"] } })).status, 400);
+    await call(port, "POST", "/api/coverage/not-applicable", { token: tok, body: { axes: ["기능", "환경"], cell: ["조회", "LIVE"], on: false } });
+    assert.deepEqual((await get()).data.gaps, [["조회", "LIVE"]]);
   } finally {
     dash.server.close();
     await t.cleanup();

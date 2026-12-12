@@ -13,6 +13,7 @@ const S = {
   preview: new Map(), // source index -> preview response
   stale: new Set(), // source indexes whose preview no longer matches local JSON
   health: null, // {sheetRead, cedNotes} for the loaded Suite
+  cov: { a: "", b: "", data: null, cell: null }, // Coverage view: axes, last result, picked [a, b]
 };
 
 // TestCase Health (src/health.ts): state of the TC itself, not the product's Pass/Fail.
@@ -90,6 +91,83 @@ function showView(name) {
   for (const v of document.querySelectorAll(".view")) v.classList.toggle("on", v.id === `view-${name}`);
   if (name === "sources") renderSources();
   if (name === "preview") renderPreview();
+  if (name === "coverage") guard("Coverage", loadCoverage);
+}
+
+// ---------- coverage ----------
+const COV_KIND = { covered: "적용 대상", gap: "누락 후보", "not-applicable": "적용 대상 아님" };
+const covOn = () => $("view-coverage").classList.contains("on");
+
+function covAxes() {
+  const axes = S.state.axes;
+  if (!axes.includes(S.cov.a)) S.cov.a = axes[0] ?? "";
+  if (!axes.includes(S.cov.b) || S.cov.b === S.cov.a) S.cov.b = axes.find((x) => x !== S.cov.a) ?? "";
+  for (const [id, cur] of [["cov-a", S.cov.a], ["cov-b", S.cov.b]]) {
+    fill($(id), axes.map((x) => h("option", { value: x }, x)));
+    $(id).value = cur;
+  }
+}
+
+async function loadCoverage() {
+  covAxes();
+  if (S.state.axes.length < 2) {
+    S.cov.data = null;
+    fill($("cov-table"));
+    $("cov-summary").textContent = "설정 axes에 축이 2개 이상 있어야 합니다.";
+    fill($("cov-cell"));
+    fill($("cov-issues"));
+    return;
+  }
+  S.cov.data = await api("GET", `${src()}/coverage?a=${enc(S.cov.a)}&b=${enc(S.cov.b)}`);
+  renderCoverage();
+}
+
+function renderCoverage() {
+  const d = S.cov.data;
+  if (!d) return;
+  const cell = (a, b) => d.cells.find((c) => c.a === a && c.b === b);
+  const n = (k) => d.cells.filter((c) => c.kind === k).length;
+  $("cov-summary").textContent = `적용 대상 ${n("covered")} · 누락 후보 ${n("gap")} · 적용 대상 아님 ${n("not-applicable")}${d.deprecated.length ? ` · DEPRECATED ${d.deprecated.length}개 제외` : ""}`;
+  if (S.cov.cell && !cell(...S.cov.cell)) S.cov.cell = null;
+  fill($("cov-table"),
+    h("thead", {}, h("tr", {}, h("th", {}, `${d.axisA} \\ ${d.axisB}`), d.valuesB.map((b) => h("th", {}, b)))),
+    h("tbody", {}, d.valuesA.map((a) => h("tr", {}, h("th", {}, a), d.valuesB.map((b) => {
+      const c = cell(a, b);
+      const picked = S.cov.cell && S.cov.cell[0] === a && S.cov.cell[1] === b;
+      return h("td", {
+        class: `cov-${c.kind}${picked ? " sel" : ""}${c.kind === "covered" && c.notApplicable ? " cov-warn" : ""}`,
+        "data-ui-instance": `${a}×${b}`,
+        title: `${a} × ${b}: ${COV_KIND[c.kind]}`,
+        onclick: () => { S.cov.cell = [a, b]; renderCoverage(); },
+      }, c.kind === "not-applicable" ? "N/A" : String(c.tcs.length), c.deprecated.length ? h("span", { class: "muted" }, ` +폐기 ${c.deprecated.length}`) : null);
+    })))),
+  );
+  renderCovCell();
+  fill($("cov-issues"),
+    d.missingAxis.length ? h("li", {}, `축 값 없는 TC: ${d.missingAxis.join(", ")}`) : null,
+    d.unusedDeclarations.map((x) => h("li", {}, `'적용 대상 아님' ${x.axes.join("×")} ${x.cell.join("×")}: 그 값을 쓰는 TC가 이 Suite에 없음`)),
+    d.issues.map((i) => h("li", {}, i)),
+  );
+}
+
+function renderCovCell() {
+  const box = $("cov-cell");
+  const d = S.cov.data;
+  const c = S.cov.cell && d.cells.find((x) => x.a === S.cov.cell[0] && x.b === S.cov.cell[1]);
+  if (!c) return fill(box, h("p", { class: "muted" }, "칸을 누르면 TC 목록과 '적용 대상 아님' 지정이 나옵니다. 빈 칸은 확정된 결손이 아니라 누락 후보입니다."));
+  const decl = (on, reason) => guard(on ? "적용 대상 아님 지정" : "지정 해제", async () => {
+    await api("POST", "/coverage/not-applicable", { axes: [d.axisA, d.axisB], cell: [c.a, c.b], reason, on });
+    await loadCoverage();
+  });
+  const reasonInput = h("input", { type: "text", placeholder: "이유 (선택)", "data-ui-id": "coverage.reason" });
+  fill(box,
+    h("div", {}, h("strong", {}, `${d.axisA}=${c.a} × ${d.axisB}=${c.b}`), " ", h("span", { class: `badge cov-badge-${c.kind}` }, COV_KIND[c.kind])),
+    c.tcs.length ? h("div", { class: "cov-tcs" }, "TC: ", c.tcs.map((id) => h("button", { type: "button", class: "link", onclick: () => { showView("rows"); select(id); } }, id))) : null,
+    c.deprecated.length ? h("div", { class: "muted" }, `DEPRECATED(세지 않음): ${c.deprecated.join(", ")}`) : null,
+    c.notApplicable ? h("div", {}, `적용 대상 아님${c.notApplicable.reason ? `: ${c.notApplicable.reason}` : ""} `, h("button", { type: "button", "data-ui-id": "coverage.unmark", onclick: () => decl(false, "") }, "지정 해제")) : null,
+    c.kind === "covered" && c.notApplicable ? h("div", { class: "warn" }, "TC가 있는데 '적용 대상 아님'으로 지정돼 있습니다. 지정을 해제하거나 TC를 확인하세요.") : null,
+    c.kind === "gap" ? h("div", { class: "cov-mark" }, reasonInput, h("button", { type: "button", "data-ui-id": "coverage.mark", onclick: () => decl(true, reasonInput.value.trim()) }, "적용 대상 아님으로 지정")) : null,
+  );
 }
 
 async function loadState() {
@@ -178,6 +256,7 @@ async function loadTcs() {
   renderDetail();
   renderFooter();
   renderDirty();
+  if (covOn()) await loadCoverage();
 }
 
 // ---------- rows ----------
@@ -590,6 +669,12 @@ $("views").addEventListener("click", (e) => {
 });
 $("filter").addEventListener("input", renderRows);
 $("health-filter").addEventListener("change", renderRows);
+for (const id of ["cov-a", "cov-b"]) $(id).addEventListener("change", () => {
+  S.cov[id === "cov-a" ? "a" : "b"] = $(id).value;
+  if (S.cov.a === S.cov.b) S.cov[id === "cov-a" ? "b" : "a"] = S.state.axes.find((x) => x !== $(id).value) ?? "";
+  S.cov.cell = null;
+  guard("Coverage", loadCoverage);
+});
 $("new-tc").addEventListener("click", newTcModal);
 $("import").addEventListener("click", () => $("import-file").click());
 $("import-file").addEventListener("change", (e) => {

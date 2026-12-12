@@ -42,7 +42,13 @@ export interface SnapshotDiff {
 
 export class SnapshotError extends Error {}
 
-const SNAPSHOT_ID = /^\d{8}-\d{6}(-\d+)?$/;
+/** <YYYYMMDD>-<HHMMSS> with an optional -<n> when two saves land in the same second. Checked part by part (no nested repetition). */
+function isSnapshotId(id: string): boolean {
+  const parts = id.split("-");
+  if (parts.length < 2 || parts.length > 3) return false;
+  const [date = "", time = "", n] = parts;
+  return /^\d{8}$/.test(date) && /^\d{6}$/.test(time) && (n === undefined || /^\d{1,9}$/.test(n));
+}
 
 function stamp(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
@@ -93,7 +99,7 @@ export class SnapshotStore {
   }
 
   private checkId(id: string): void {
-    if (!SNAPSHOT_ID.test(id)) throw new SnapshotError(`잘못된 스냅샷 ID: ${id}`);
+    if (!isSnapshotId(id)) throw new SnapshotError(`잘못된 스냅샷 ID: ${id}`);
   }
 
   async manifest(id: string): Promise<Manifest> {

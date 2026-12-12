@@ -269,3 +269,19 @@ td.cell-out, .legend .cell-out { background: var(--out); }
 .hl-DEPRECATED { background: var(--del); color: var(--muted); text-decoration: line-through; }
 .health-box { padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .health-box .issues { margin: 6px 0 0; }
+
+/* Coverage cross table */
+.grid.cov td { cursor: pointer; text-align: center; min-width: 56px; }
+.grid.cov tbody th { position: static; }
+.cov-covered { background: var(--add); color: var(--add-ink); }
+.cov-gap { background: var(--held); color: var(--held-ink); font-weight: 600; }
+.cov-not-applicable { background: var(--del); color: var(--muted); }
+.grid.cov td.cov-warn { box-shadow: inset 0 0 0 2px var(--conflict-ink); }
+.grid.cov td.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cov-cell { margin: 10px 0; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 6px; }
+.cov-cell .link { border: none; background: none; color: var(--accent); padding: 0 4px; text-decoration: underline; }
+.cov-mark { display: flex; gap: 6px; }
+.cov-mark input { flex: 0 1 280px; }
+.badge.cov-badge-gap { background: var(--held); color: var(--held-ink); }
+.badge.cov-badge-not-applicable { background: var(--del); color: var(--muted); }
+.badge.cov-badge-covered { background: var(--add); color: var(--add-ink); }

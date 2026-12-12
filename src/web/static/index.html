@@ -29,6 +29,7 @@
         <nav id="views">
           <button data-view="rows" class="on" data-ui-id="sidebar.views.rows">행</button>
           <button data-view="preview" data-ui-id="sidebar.views.preview">Preview</button>
+          <button data-view="coverage" data-ui-id="sidebar.views.coverage">Coverage</button>
           <button data-view="sources" data-ui-id="sidebar.views.sources">Suite·시트</button>
         </nav>
       </div>
@@ -63,6 +64,18 @@
             <span id="preview-note" class="muted">시트는 이 버튼을 누를 때만 읽습니다. 적용 전까지 아무것도 쓰지 않습니다.</span>
           </div>
           <div id="preview" data-ui-id="preview.result"></div>
+        </section>
+
+        <section id="view-coverage" class="view" data-ui-id="view.coverage">
+          <div class="toolbar">
+            <select id="cov-a" data-ui-id="coverage.axisA" aria-label="세로 축"></select>
+            <span class="muted">×</span>
+            <select id="cov-b" data-ui-id="coverage.axisB" aria-label="가로 축"></select>
+            <span id="cov-summary" class="muted" data-ui-id="coverage.summary"></span>
+          </div>
+          <div class="table-wrap" data-ui-id="coverage.table"><table id="cov-table" class="grid cov"></table></div>
+          <div id="cov-cell" class="cov-cell" data-ui-id="coverage.cell"></div>
+          <ul id="cov-issues" class="issues" data-ui-id="coverage.issues"></ul>
         </section>
 
         <section id="view-sources" class="view" data-ui-id="view.sources">

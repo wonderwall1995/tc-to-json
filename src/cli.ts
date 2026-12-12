@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { executionColumnsOf, loadConfig, selectSources, sourceLabel, type Config, type Source } from "./config.ts";
 import { BROKEN, checkRefs, loadCed, lookupRefs } from "./ced.ts";
-import { coverage } from "./coverage.ts";
+import { checkDeclaration, coverage, readNotApplicable, setNotApplicable } from "./coverage.ts";
 import { conflictText, diagnose, summarize, type Health } from "./health.ts";
 import { expand, type Fragments } from "./fragments.ts";
-import { parseContext } from "./context.ts";
+import { isDeprecated, parseContext } from "./context.ts";
 import { applyRestore, changedFields, HistoryStore, planRestore, type RestorePlan, type Revision } from "./history.ts";
 import { applyInit, planInit, planRename, planSetHeader } from "./init.ts";
 import type { Fields } from "./model.ts";
@@ -23,7 +23,9 @@ const USAGE = `사용법: node src/cli.ts <명령> [--config tc-to-json.config.j
   sync [--apply] [--allow-deletes N]  시트와 JSON을 3-way 병합. 기본은 미리 보기, --apply로 반영.
                            JSON 삭제가 deleteGuard(기본 5)보다 많으면 삭제 개수 N을 그대로 줘야 반영
              [--allow-clears N]  채워진 칸을 비우는 수가 clearGuard(기본 5)보다 많으면 비우기 개수 N을 그대로 줘야 반영
-  coverage <축A> <축B>     로컬 JSON을 두 축으로 교차해 빈 칸(누락 후보)을 보여 줌
+  coverage <축A> <축B>     로컬 JSON을 두 축으로 교차해 칸을 적용 대상·누락 후보·적용 대상 아님으로 나눔(DEPRECATED TC는 세지 않음)
+  not-applicable <축A> <축B> <값A> <값B> [--reason 이유] [--remove]
+                           한 칸을 '적용 대상 아님'으로 지정·해제(<dataDir>/coverage.json, Git 포함)
   ced-check                맥락 열의 db·ced 참조를 ced/ 노트와 대조(없는 노트·CED에 없는 컬럼·보류 노트)
   refs <컬럼|테이블|노트>   역조회: table.column·table·CED 키(또는 제품/키)에 걸린 TC(직접·노트 경유)
   health [--sheet] [--all] TC 품질 상태 진단(DEPRECATED·BROKEN·CONFLICTED·STALE·UNVERIFIED·VALID). Pass/Fail과 별개.
@@ -91,6 +93,8 @@ async function main(): Promise<number> {
       dev: { type: "boolean", default: false },
       sheet: { type: "boolean", default: false },
       all: { type: "boolean", default: false },
+      reason: { type: "string" },
+      remove: { type: "boolean", default: false },
       "allow-deletes": { type: "string" },
       "allow-clears": { type: "string" },
     },
@@ -232,15 +236,35 @@ async function main(): Promise<number> {
       console.log(USAGE);
       return 1;
     }
-    const all = await loadRecords(cfg);
-    const records = new Map(all.filter((r) => !sourceKey || selectSources(cfg, sourceKey).includes(r.src)).map((r) => [r.name, r.fields]));
-    const cov = coverage(records, a, b);
-    console.log(`${a} × ${b}  (TC ${records.size}개)`);
+    const all = (await loadRecords(cfg)).filter((r) => !sourceKey || selectSources(cfg, sourceKey).includes(r.src));
+    const records = new Map(all.map((r) => [r.name, r.fields]));
+    const deprecated = new Set(cfg.contextColumn ? all.filter((r) => isDeprecated(r.fields[cfg.contextColumn!] ?? "")).map((r) => r.name) : []);
+    const cov = coverage(records, a, b, undefined, undefined, { deprecated, notApplicable: await readNotApplicable(cfg.dataDir) });
+    console.log(`${a} × ${b}  (TC ${records.size}개${deprecated.size ? `, DEPRECATED ${deprecated.size}개는 세지 않음` : ""})`);
+    const mark = { covered: "", gap: "?", "not-applicable": "-" };
     for (const va of cov.valuesA) {
-      console.log(`  ${va}: ${cov.valuesB.map((vb) => `${vb}=${cov.counts[va]?.[vb]?.length ?? 0}`).join("  ")}`);
+      console.log(`  ${va}: ${cov.cells.filter((c) => c.a === va).map((c) => `${c.b}=${c.kind === "not-applicable" ? "N/A" : `${c.tcs.length}${mark[c.kind]}`}`).join("  ")}`);
     }
-    console.log(`빈 칸(누락 후보) ${cov.gaps.length}: ${cov.gaps.map(([x, y]) => `${x}×${y}`).join(", ")}`);
+    const kind = (k: string) => cov.cells.filter((c) => c.kind === k);
+    console.log(`적용 대상 ${kind("covered").length} · 누락 후보 ${kind("gap").length} · 적용 대상 아님 ${kind("not-applicable").length}`);
+    if (cov.gaps.length) console.log(`누락 후보: ${kind("gap").map((c) => `${c.a}×${c.b}${c.deprecated.length ? `(폐기 TC만: ${c.deprecated.join(", ")})` : ""}`).join(", ")}`);
+    for (const c of kind("not-applicable")) console.log(`적용 대상 아님 ${c.a}×${c.b}${c.notApplicable?.reason ? `: ${c.notApplicable.reason}` : ""}`);
+    for (const c of kind("covered").filter((c) => c.notApplicable)) console.log(`주의 ${c.a}×${c.b}는 '적용 대상 아님'으로 지정됐지만 TC가 있음(${c.tcs.join(", ")}): 지정을 해제하거나 TC를 확인`);
+    for (const n of cov.unusedDeclarations) console.log(`주의 '적용 대상 아님' ${n.axes.join("×")} ${n.cell.join("×")}: 그 값을 쓰는 TC가 없음`);
     if (cov.missingAxis.length) console.log(`축 값 없는 TC: ${cov.missingAxis.join(", ")}`);
+    return 0;
+  }
+
+  if (cmd === "not-applicable") {
+    const [a, b, va, vb] = rest;
+    if (!a || !b || !va || !vb || rest.length !== 4) {
+      console.log(USAGE);
+      return 1;
+    }
+    for (const axis of [a, b]) if (!cfg.axes.includes(axis)) console.log(`주의 "${axis}"는 설정 axes(${cfg.axes.join(", ")})에 없음`);
+    const decl = checkDeclaration({ axes: [a, b], cell: [va, vb], reason: (values.reason as string | undefined) ?? "" }, "인자");
+    const list = await setNotApplicable(cfg.dataDir, decl, !values.remove);
+    console.log(`${values.remove ? "해제" : "지정"}: ${a}=${va} × ${b}=${vb}${!values.remove && decl.reason ? ` (${decl.reason})` : ""}. 선언 ${list.length}개 (${join(cfg.dataDir, "coverage.json")})`);
     return 0;
   }
 

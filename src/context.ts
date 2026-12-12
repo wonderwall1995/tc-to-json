@@ -42,3 +42,8 @@ export function parseContext(cell: string): { value?: TcContext; errors: string[
   }
   return { value, errors };
 }
+
+/** A person marked the TC as no longer a test target (context "status": "deprecated"). */
+export function isDeprecated(cell: string): boolean {
+  return parseContext(cell).value?.status === "deprecated";
+}

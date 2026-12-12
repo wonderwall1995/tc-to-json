@@ -1,10 +1,11 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { clearGuardOf, deleteGuardOf, executionColumnsOf, parseConfig, sourceLabel, type Config, type Source } from "../config.ts";
-import { parseContext } from "../context.ts";
+import { isDeprecated, parseContext } from "../context.ts";
 import { loadCed } from "../ced.ts";
+import { checkDeclaration, coverage, readNotApplicable, setNotApplicable } from "../coverage.ts";
 import { expand, type Fragments } from "../fragments.ts";
 import { conflictText, diagnose } from "../health.ts";
 import { applyRestore, changedFields, HistoryStore, planRestore } from "../history.ts";
@@ -74,6 +75,13 @@ export interface DashboardOptions {
 
 export function createDashboard(initial: Config, providerFor: ProviderFor, opts: DashboardOptions = {}): Dashboard {
   const token = randomBytes(24).toString("hex");
+  const tokenBytes = Buffer.from(token);
+  /** Constant-time compare, so response timing does not leak how much of a guess was right. */
+  const tokenMatches = (given: unknown): boolean => {
+    if (typeof given !== "string") return false;
+    const g = Buffer.from(given);
+    return g.length === tokenBytes.length && timingSafeEqual(g, tokenBytes);
+  };
   const plans = new Map<number, { planId: string; plan: Plan }>();
   let initPlan: { planId: string; snapshot: string } | undefined;
   let cfg = initial;
@@ -268,6 +276,17 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
       await saveConfig({ ...raw, sources: [...raw.sources, entry] });
       return { ok: true, index: cfg.sources.length - 1, note: "설정에 등록함. 시트에 탭이 없으면 '탭·헤더 준비'로 만드세요" };
     }
+    // POST /api/coverage/not-applicable {axes, cell, reason, on}: declare or withdraw one cell (<dataDir>/coverage.json).
+    if (parts.length === 3 && parts[1] === "coverage" && parts[2] === "not-applicable" && method === "POST") {
+      const body = (await readBody(req)) as { axes?: unknown; cell?: unknown; reason?: unknown; on?: unknown };
+      let decl;
+      try {
+        decl = checkDeclaration({ axes: body.axes, cell: body.cell, reason: body.reason }, "요청");
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      return { notApplicable: await setNotApplicable(cfg.dataDir, decl, body.on !== false) };
+    }
     if (parts[1] !== "sources" || parts[2] === undefined) throw new HttpError(404, "없는 API");
     const { src, index } = source(parts[2]);
     const store = new JsonStore(src.dataDir);
@@ -289,6 +308,16 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
     }
 
     if (rest.length === 1 && rest[0] === "tcs" && method === "GET") return listTcs(src, index);
+
+    // GET /api/sources/:i/coverage?a=<축>&b=<축>: this Suite's local JSON cut along two axes.
+    if (rest.length === 1 && rest[0] === "coverage" && method === "GET") {
+      const a = url.searchParams.get("a") ?? "";
+      const b = url.searchParams.get("b") ?? "";
+      if (a === "" || b === "" || a === b) throw new HttpError(400, "서로 다른 축 두 개(a, b)가 필요함");
+      const local = await store.readAll();
+      const deprecated = new Set(cfg.contextColumn ? [...local.records].filter(([, f]) => isDeprecated(f[cfg.contextColumn!] ?? "")).map(([id]) => id) : []);
+      return { ...coverage(local.records, a, b, undefined, undefined, { deprecated, notApplicable: await readNotApplicable(cfg.dataDir) }), issues: local.issues };
+    }
 
     // Snapshots of this Suite's local JSON (header '저장').
     if (rest[0] === "snapshots") {
@@ -488,7 +517,7 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
       return;
     }
     if (!url.pathname.startsWith("/api/")) return send(res, 404, { error: "없음" });
-    if (req.headers["x-tc2j-token"] !== token) return send(res, 403, { error: "토큰 없음 또는 틀림" });
+    if (!tokenMatches(req.headers["x-tc2j-token"])) return send(res, 403, { error: "토큰 없음 또는 틀림" });
     const origin = req.headers.origin;
     if (origin !== undefined && origin !== `http://${host}`) return send(res, 403, { error: "다른 출처의 요청" });
     try {

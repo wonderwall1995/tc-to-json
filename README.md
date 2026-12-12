@@ -15,7 +15,9 @@ pnpm install
 node src/cli.ts init                          # 탭·헤더 준비 미리 보기(--apply로 반영)
 node src/cli.ts sync --config <설정>           # 미리 보기
 node src/cli.ts sync --apply --config <설정>   # 반영
-node src/cli.ts coverage 기능 조건 --config <설정>
+node src/cli.ts coverage 대분류 환경 --config <설정>   # 축 교차: 적용 대상·누락 후보·적용 대상 아님
+node src/cli.ts not-applicable 대분류 환경 결제 localbackend --reason "PG 샌드박스 없음" --config <설정>  # 칸 지정(--remove로 해제)
+node src/cli.ts health --config <설정>                # TC 품질 상태(--sheet로 충돌까지)
 node src/cli.ts show TC-001 --config <설정>
 node src/cli.ts history TC-001 --config <설정>        # 변경 이력
 node src/cli.ts restore TC-001 --rev 1 --config <설정> # 복원 미리 보기(--apply로 JSON 반영)
@@ -168,3 +170,18 @@ TC 자체의 품질 상태다. 제품 테스트 결과(Pass/Fail, `결과` 열)�
 | VALID | 위 사유가 없음 |
 
 STALE은 TC를 고쳐 sync하면(새 Revision) 또는 맥락에 `reviewedAt`을 적으면 풀린다.
+
+## Coverage
+
+두 축(설정 `axes`)을 교차해 칸마다 TC를 센다. 빈 칸은 확정된 결손이 아니다.
+
+| 칸 | 뜻 |
+| --- | --- |
+| 적용 대상 | 유효한 TC가 하나 이상 있음 |
+| 누락 후보 | TC가 없고 '적용 대상 아님' 지정도 없음. DEPRECATED TC만 있는 칸도 여기(따로 표시) |
+| 적용 대상 아님 | 사람이 "이 교차는 테스트 대상이 아님"으로 지정한 빈 칸 |
+
+- DEPRECATED TC(맥락 `status: "deprecated"`)는 세지 않는다.
+- '적용 대상 아님'은 `<dataDir>/coverage.json`(`{"schemaVersion": 1, "notApplicable": [{"axes": [축A, 축B], "cell": [값A, 값B], "reason": "…"}]}`, Git 포함, 시트와 동기화하지 않음)에 둔다. 축 순서는 상관없다. 지정은 CLI `not-applicable` 또는 대시보드.
+- TC가 있는데 지정돼 있거나, 어떤 TC도 쓰지 않는 값을 가리키는 지정은 '주의'로 알린다(지정은 지우지 않음).
+- CLI `coverage`는 모든 source를 합쳐 보고(`--source`로 좁힘), 대시보드 Coverage 화면은 현재 Suite만 본다. 칸을 누르면 TC 목록(눌러서 행으로 이동)과 지정·해제.
