@@ -14,6 +14,8 @@ const S = {
   stale: new Set(), // source indexes whose preview no longer matches local JSON
   health: null, // {sheetRead, cedNotes} for the loaded Suite
   cov: { a: "", b: "", data: null, cell: null }, // Coverage view: axes, last result, picked [a, b]
+  view: "rows", // current view name
+  display: { hiddenColumns: [] }, // this Suite's view.json (dashboard display only)
 };
 
 // TestCase Health (src/health.ts): state of the TC itself, not the product's Pass/Fail.
@@ -86,12 +88,138 @@ function markStale() {
 }
 
 // ---------- views ----------
+const VIEW_NAMES = { rows: "행", health: "Health", preview: "Preview", coverage: "Coverage", sources: "Suite·시트" };
+
 function showView(name) {
+  S.view = name;
   for (const b of document.querySelectorAll("#views button")) b.classList.toggle("on", b.dataset.view === name);
   for (const v of document.querySelectorAll(".view")) v.classList.toggle("on", v.id === `view-${name}`);
+  renderViewHeader();
   if (name === "sources") renderSources();
   if (name === "preview") renderPreview();
+  if (name === "health") renderHealth();
   if (name === "coverage") guard("Coverage", loadCoverage);
+}
+
+// ---------- view header (between app.header and the view) ----------
+// Title of the current view and Suite on the left, controls for that view on the right.
+function renderViewHeader() {
+  $("view-name").textContent = VIEW_NAMES[S.view] ?? S.view;
+  const s = S.state?.sources[S.source];
+  $("view-suite").textContent = s && S.view !== "sources" ? ` · Suite ${s.label}` : "";
+  const hidden = hiddenColumns();
+  fill($("view-actions"),
+    S.view === "rows" ? h("button", {
+      type: "button",
+      id: "columns-btn",
+      "data-ui-id": "view.header.columns",
+      title: "이 Suite에서 표에 보일 열을 고릅니다. 대시보드 표시만 바뀌고 JSON·시트는 그대로입니다.",
+      onclick: (e) => openColumnsMenu(e.currentTarget),
+    }, hidden.length ? `열 표시 · 숨김 ${hidden.length}` : "열 표시") : null,
+  );
+}
+
+// Hidden columns that the table would otherwise show (a stale name in view.json is ignored).
+function hiddenColumns() {
+  if (!S.state) return [];
+  const cols = columnsFor(S.tcs);
+  return S.display.hiddenColumns.filter((c) => cols.includes(c));
+}
+
+function openColumnsMenu(anchor) {
+  if (closeMenu()) return;
+  const cols = columnsFor(S.tcs);
+  const hidden = new Set(S.display.hiddenColumns);
+  const filled = (c) => S.tcs.filter((tc) => (tc.fields[c] ?? "").trim() !== "").length;
+  const menu = h("div", { class: "ctx-menu col-menu", role: "menu", "data-ui-id": "view.header.columns.menu" },
+    h("div", { class: "col-menu-head muted" }, "표에 보일 열 (이 Suite만)"),
+    cols.map((c) => {
+      const isId = c === S.state.idColumn;
+      const n = filled(c);
+      return h("label", { class: "col-item", "data-ui-instance": c, title: isId ? "ID 열은 숨길 수 없습니다" : "" },
+        h("input", { type: "checkbox", checked: !hidden.has(c), disabled: isId, onchange: (e) => {
+          const show = e.target.checked;
+          e.target.checked = !show; // the real state comes back from the server
+          closeMenu();
+          if (show) setColumnHidden(c, false);
+          else if (n > 0) confirmHide(c, n);
+          else setColumnHidden(c, true);
+        } }),
+        h("span", { class: "col-name" }, c),
+        h("span", { class: "muted col-fill" }, n ? `값 ${n}` : "빈 열"),
+      );
+    }),
+    hidden.size ? h("button", { type: "button", role: "menuitem", class: "col-all", onclick: () => { closeMenu(); showAllColumns(); } }, "모두 보이기") : null,
+  );
+  $("menu-root").append(menu);
+  const a = anchor.getBoundingClientRect();
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(a.right - r.width, innerWidth - r.width - 8))}px`;
+  menu.style.top = `${Math.min(a.bottom + 4, innerHeight - r.height - 8)}px`;
+  menu.querySelector("input:not(:disabled)")?.focus();
+}
+
+function confirmHide(column, n) {
+  openModal({
+    id: "hide-column",
+    title: "열 숨기기",
+    body: [
+      h("p", {}, "Row에 값이 있는 상황입니다. 숨기겠습니까?"),
+      h("p", { class: "muted" }, `"${column}" 열에 값이 있는 TC ${n}개. 숨겨도 값은 JSON·시트에 그대로 남고 동기화에도 쓰입니다. 표에서만 안 보이며, 상세의 JSON·편집에서는 보입니다.`),
+    ],
+    actions: [{ label: "취소" }, { label: "숨기기", kind: "primary", run: () => setColumnHidden(column, true) }],
+  });
+}
+
+function setColumnHidden(column, hidden) {
+  return guard(hidden ? `"${column}" 열 숨기기` : `"${column}" 열 보이기`, async () => {
+    S.display = await api("POST", `${src()}/view/hidden`, { column, hidden });
+    renderRows();
+    renderViewHeader();
+  });
+}
+
+async function showAllColumns() {
+  await guard("모든 열 보이기", async () => {
+    for (const c of [...S.display.hiddenColumns]) S.display = await api("POST", `${src()}/view/hidden`, { column: c, hidden: false });
+    renderRows();
+    renderViewHeader();
+  });
+}
+
+// ---------- health ----------
+function renderHealth() {
+  if (!S.state) return;
+  const hf = $("health-filter");
+  const picked = hf.value;
+  const count = (st) => S.tcs.filter((t) => t.health?.state === st).length;
+  fill(hf, h("option", { value: "" }, `Health 전체 (${S.tcs.length})`),
+    HEALTH_ORDER.map((st) => h("option", { value: st }, `${st} · ${HEALTH_LABEL[st]} (${count(st)})`)));
+  hf.value = picked;
+  $("health-note").textContent = S.health && !S.health.sheetRead
+    ? "CONFLICTED(충돌)는 이 Suite를 Preview(시트 읽기)한 뒤에 판정합니다."
+    : "CONFLICTED(충돌)는 마지막 Preview 기준입니다.";
+  fill($("health-chips"), HEALTH_ORDER.map((st) => h("button", {
+    type: "button",
+    class: `hl hl-${st}${picked === st ? " picked" : ""}`,
+    "data-ui-instance": st,
+    title: picked === st ? "다시 누르면 전체" : `${HEALTH_LABEL[st]}만 보기`,
+    onclick: () => { hf.value = picked === st ? "" : st; renderHealth(); },
+  }, `${st} · ${HEALTH_LABEL[st]} ${count(st)}`)));
+  const order = (t) => HEALTH_ORDER.indexOf(t.health?.state ?? "VALID");
+  const tcs = S.tcs.filter((t) => !picked || t.health?.state === picked).sort((a, b) => order(a) - order(b) || a.id.localeCompare(b.id));
+  fill($("health-table"),
+    h("thead", {}, h("tr", {}, h("th", {}, "ID"), h("th", {}, "Health"), h("th", {}, "진단 사유"))),
+    h("tbody", {}, tcs.length ? tcs.map((tc) => h("tr", {
+      class: tc.id === S.selected ? "sel" : "",
+      "data-ui-instance": tc.id,
+      onclick: () => select(tc.id),
+    },
+      h("td", {}, tc.id),
+      h("td", {}, healthBadge(tc.health)),
+      h("td", {}, tc.health?.reasons.length ? h("ul", { class: "reasons" }, tc.health.reasons.map((r) => h("li", {}, h("b", {}, r.state), ` ${r.detail}`))) : h("span", { class: "muted" }, "사유 없음")),
+    )) : h("tr", {}, h("td", { colspan: 3, class: "muted" }, "해당하는 TC가 없습니다."))),
+  );
 }
 
 // ---------- coverage ----------
@@ -251,8 +379,11 @@ async function loadTcs() {
   S.issues = data.issues;
   S.snapshot = data.snapshot;
   S.health = data.health;
+  S.display = data.view ?? { hiddenColumns: [] };
   if (S.selected && !S.tcs.some((t) => t.id === S.selected)) S.selected = null;
   renderRows();
+  renderViewHeader();
+  if (S.view === "health") renderHealth();
   renderDetail();
   renderFooter();
   renderDirty();
@@ -262,18 +393,14 @@ async function loadTcs() {
 // ---------- rows ----------
 function renderRows() {
   const q = $("filter").value.trim().toLowerCase();
-  const hf = $("health-filter");
-  const picked = hf.value;
-  fill(hf, h("option", { value: "" }, `Health 전체 (${S.tcs.length})`),
-    HEALTH_ORDER.map((st) => h("option", { value: st }, `${st} · ${HEALTH_LABEL[st]} (${S.tcs.filter((t) => t.health?.state === st).length})`)));
-  hf.value = picked;
-  hf.title = S.health && !S.health.sheetRead ? "CONFLICTED는 이 Suite를 Preview(시트 읽기)한 뒤에만 판정합니다" : "CONFLICTED는 마지막 Preview 기준";
-  const tcs = S.tcs.filter((tc) => (!picked || tc.health?.state === picked) && (!q || tc.id.toLowerCase().includes(q) || Object.values(tc.fields).some((v) => v.toLowerCase().includes(q))));
-  const cols = columnsFor(S.tcs);
+  // Search still looks in hidden columns: hiding is display only.
+  const tcs = S.tcs.filter((tc) => !q || tc.id.toLowerCase().includes(q) || Object.values(tc.fields).some((v) => v.toLowerCase().includes(q)));
+  const hidden = new Set(S.display.hiddenColumns);
+  const cols = columnsFor(S.tcs).filter((c) => !hidden.has(c));
   const exec = new Set(S.state.executionColumns);
   $("row-count").textContent = `${tcs.length} / ${S.tcs.length}개`;
   fill($("rows"),
-    h("thead", {}, h("tr", {}, h("th", {}, "Rev"), h("th", {}, "Health"), cols.map((c) => h("th", { class: exec.has(c) ? "exec" : "" }, c)))),
+    h("thead", {}, h("tr", {}, h("th", { title: "TC 정의의 Revision 번호. 적용(sync) 때 정의 필드가 바뀌면 r1, r2…로 오릅니다. '-'는 아직 이력 없음." }, "Rev"), cols.map((c) => h("th", { class: exec.has(c) ? "exec" : "" }, c)))),
     h(
       "tbody",
       {},
@@ -282,18 +409,20 @@ function renderRows() {
           "tr",
           { class: tc.id === S.selected ? "sel" : "", "data-ui-instance": tc.id, onclick: () => select(tc.id), oncontextmenu: (e) => openRowMenu(e, tc.id) },
           h("td", { class: "muted" }, tc.revision ? `r${tc.revision.rev}` : "-"),
-          h("td", { "data-ui-id": "rows.health" }, healthBadge(tc.health)),
           cols.map((c) => h("td", { title: tc.fields[c] ?? "" }, tc.fields[c] ?? "")),
         ),
       ),
     ),
   );
-  fill($("row-issues"), ...S.issues.map((i) => h("li", {}, i)));
+  fill($("row-issues"),
+    S.display.error ? h("li", {}, `열 숨김 설정을 읽지 못해 모든 열을 보입니다: ${S.display.error}`) : null,
+    ...S.issues.map((i) => h("li", {}, i)));
 }
 
 function deselect() {
   S.selected = null;
   renderRows();
+  if (S.view === "health") renderHealth();
   renderDetail();
 }
 
@@ -301,6 +430,7 @@ function select(id, tab) {
   S.selected = id;
   if (tab) S.tab = tab;
   renderRows();
+  if (S.view === "health") renderHealth();
   renderDetail();
 }
 
@@ -668,7 +798,7 @@ $("views").addEventListener("click", (e) => {
   if (v) showView(v);
 });
 $("filter").addEventListener("input", renderRows);
-$("health-filter").addEventListener("change", renderRows);
+$("health-filter").addEventListener("change", renderHealth);
 for (const id of ["cov-a", "cov-b"]) $(id).addEventListener("change", () => {
   S.cov[id === "cov-a" ? "a" : "b"] = $(id).value;
   if (S.cov.a === S.cov.b) S.cov[id === "cov-a" ? "b" : "a"] = S.state.axes.find((x) => x !== $(id).value) ?? "";
@@ -696,7 +826,8 @@ document.addEventListener("keydown", (e) => {
   if (MODAL.close) return MODAL.close();
   if (S.selected && !e.target.closest?.("input, textarea, select")) deselect();
 });
-window.addEventListener("pointerdown", (e) => { if (!e.target.closest?.(".ctx-menu")) closeMenu(); });
+// The columns button toggles its own menu, so a press on it must not close the menu first.
+window.addEventListener("pointerdown", (e) => { if (!e.target.closest?.(".ctx-menu, #columns-btn")) closeMenu(); });
 window.addEventListener("blur", () => closeMenu());
 $("run-preview").addEventListener("click", () => guard("시트 읽고 Preview", async () => {
   const p = await api("POST", `${src()}/preview`);

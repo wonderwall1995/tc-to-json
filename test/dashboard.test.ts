@@ -418,6 +418,48 @@ test("dashboard: TC list carries Health; CONFLICTED appears only after a Preview
   }
 });
 
+test("dashboard view: hide a column per Suite in view.json without touching JSON or the sheet", async () => {
+  const t = await setup([
+    ["ID", "동작", "결과"],
+    ["T1", "a", "Pass"],
+  ]);
+  await t.sync();
+  const dash = createDashboard(t.cfg, async () => t.provider);
+  const port = await dash.listen(0);
+  const tok = dash.token;
+  try {
+    let list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
+    assert.deepEqual(list.data.view, { hiddenColumns: [] });
+
+    const hide = await call(port, "POST", "/api/sources/0/view/hidden", { token: tok, body: { column: "결과", hidden: true } });
+    assert.equal(hide.status, 200);
+    assert.deepEqual(hide.data, { hiddenColumns: ["결과"] });
+    assert.deepEqual(JSON.parse(await readFile(join(t.dir, "view.json"), "utf8")), { schemaVersion: 1, hiddenColumns: ["결과"] });
+    list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
+    assert.deepEqual(list.data.view, { hiddenColumns: ["결과"] });
+    assert.equal(list.data.tcs[0].fields.결과, "Pass"); // display only: the value stays
+    const p = await call(port, "POST", "/api/sources/0/preview", { token: tok });
+    assert.deepEqual(p.data.headers, ["ID", "동작", "결과"]); // and the sheet keeps the column
+    assert.equal(p.data.counts.sheetUpdate + p.data.counts.jsonWrite, 0);
+
+    assert.equal((await call(port, "POST", "/api/sources/0/view/hidden", { token: tok, body: { column: "ID", hidden: true } })).status, 400);
+    assert.equal((await call(port, "POST", "/api/sources/0/view/hidden", { token: tok, body: { column: " " } })).status, 400);
+    assert.equal((await call(port, "POST", "/api/sources/0/view/hidden", { body: { column: "동작" } })).status, 403);
+
+    const show = await call(port, "POST", "/api/sources/0/view/hidden", { token: tok, body: { column: "결과", hidden: false } });
+    assert.deepEqual(show.data, { hiddenColumns: [] });
+
+    await writeFile(join(t.dir, "view.json"), "{broken", "utf8");
+    list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
+    assert.equal(list.status, 200); // a broken view.json shows every column instead of failing the list
+    assert.deepEqual(list.data.view.hiddenColumns, []);
+    assert.match(list.data.view.error, /view\.json/);
+  } finally {
+    dash.server.close();
+    await t.cleanup();
+  }
+});
+
 test("dashboard coverage: classify this Suite's cells and declare a cell not applicable", async () => {
   const t = await setup([
     ["ID", "동작", "결과", "맥락", "기능", "환경"],

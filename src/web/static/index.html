@@ -29,6 +29,7 @@
         <nav id="views">
           <button data-view="rows" class="on" data-ui-id="sidebar.views.rows">행</button>
           <button data-view="preview" data-ui-id="sidebar.views.preview">Preview</button>
+          <button data-view="health" data-ui-id="sidebar.views.health">Health</button>
           <button data-view="coverage" data-ui-id="sidebar.views.coverage">Coverage</button>
           <button data-view="sources" data-ui-id="sidebar.views.sources">Suite·시트</button>
         </nav>
@@ -44,17 +45,30 @@
     </aside>
 
     <div class="center">
+      <!-- View header: between app.header and the view, right of the left sidebar. Holds per-view controls. -->
+      <div class="view-header" data-ui-id="view.header">
+        <div class="view-title" data-ui-id="view.header.title"><strong id="view-name">행</strong><span id="view-suite" class="muted"></span></div>
+        <div id="view-actions" class="view-actions" data-ui-id="view.header.actions"></div>
+      </div>
       <main id="main">
         <section id="view-rows" class="view on" data-ui-id="view.rows">
           <div class="toolbar">
             <input id="filter" type="search" placeholder="ID·내용 검색" data-ui-id="rows.filter">
-            <select id="health-filter" data-ui-id="rows.healthFilter" aria-label="Health 상태로 거르기"></select>
             <button id="new-tc" data-ui-id="rows.new">새 TC</button>
             <span id="row-count" class="muted" data-ui-id="rows.count"></span>
             <span class="muted hint">행을 우클릭하면 삭제할 수 있습니다.</span>
           </div>
           <div class="table-wrap" data-ui-id="rows.table"><table id="rows" class="grid"></table></div>
           <ul id="row-issues" class="issues" data-ui-id="rows.issues"></ul>
+        </section>
+
+        <section id="view-health" class="view" data-ui-id="view.health">
+          <div class="toolbar">
+            <select id="health-filter" data-ui-id="health.filter" aria-label="Health 상태로 거르기"></select>
+            <span id="health-note" class="muted" data-ui-id="health.note"></span>
+          </div>
+          <div id="health-chips" class="chips" data-ui-id="health.summary"></div>
+          <div class="table-wrap" data-ui-id="health.table"><table id="health-table" class="grid"></table></div>
         </section>
 
         <section id="view-preview" class="view" data-ui-id="view.preview">

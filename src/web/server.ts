@@ -16,6 +16,7 @@ import { buildPreview } from "../preview.ts";
 import { diffSnapshot, isEmptyDiff, MAX_SNAPSHOTS, SnapshotError, SnapshotStore } from "../snapshot.ts";
 import type { ProviderFor } from "../providers.ts";
 import { JsonStore, parseJson } from "../store.ts";
+import { readView, setHidden } from "../view.ts";
 import { applySync, LocalChangedError, MassClearError, MassDeleteError, planSync, readFragments, SheetChangedError, SyncBlockedError, type Plan } from "../sync.ts";
 
 const STATIC_DIR = join(import.meta.dirname, "static");
@@ -206,7 +207,9 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
         }),
       });
     }
-    return { tcs, issues: local.issues, health: { sheetRead: Boolean(held), cedNotes: ced?.notes.length ?? 0 }, snapshot: await snapshotState(src.dataDir, local.records) };
+    // A broken view.json must not hide the TC list: show everything and say why.
+    const view = await readView(src.dataDir).catch((e: Error) => ({ hiddenColumns: [], error: e.message }));
+    return { tcs, issues: local.issues, view, health:{ sheetRead: Boolean(held), cedNotes: ced?.notes.length ?? 0 }, snapshot: await snapshotState(src.dataDir, local.records) };
   }
 
   /** For the red dot: is the current JSON different from the newest snapshot (or never saved)? */
@@ -308,6 +311,16 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
     }
 
     if (rest.length === 1 && rest[0] === "tcs" && method === "GET") return listTcs(src, index);
+
+    // Display settings of this Suite (<dataDir>/view.json). Hiding a column changes the dashboard only.
+    if (rest.length === 1 && rest[0] === "view" && method === "GET") return readView(src.dataDir);
+    // POST /api/sources/:i/view/hidden {column, hidden}
+    if (rest.length === 2 && rest[0] === "view" && rest[1] === "hidden" && method === "POST") {
+      const body = (await readBody(req)) as { column?: unknown; hidden?: unknown };
+      if (typeof body.column !== "string" || body.column.trim() === "") throw new HttpError(400, "column은 비어 있지 않은 문자열");
+      if (body.column === cfg.idColumn) throw new HttpError(400, `ID 열 "${cfg.idColumn}"은 숨길 수 없음`);
+      return setHidden(src.dataDir, body.column, body.hidden !== false);
+    }
 
     // GET /api/sources/:i/coverage?a=<축>&b=<축>: this Suite's local JSON cut along two axes.
     if (rest.length === 1 && rest[0] === "coverage" && method === "GET") {
