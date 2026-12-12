@@ -21,7 +21,7 @@
 
 ## 현재 상태·다음 시작점
 
-1단계(Health)는 `367c2eb`로 커밋·푸시. 2단계(SAST 정리·Coverage 연계) 구현·검증 완료, 미커밋(커밋 요청 대기). 후속 후보: backlog 6 영향 분석·수정 제안, Execution Record, 맥락 키 확장.
+1단계(Health)는 `367c2eb`로 커밋·푸시. 2단계(SAST 정리·Coverage 연계)는 `1a13409`로 커밋·푸시. 후속 후보: backlog 6 영향 분석·수정 제안, Execution Record, 맥락 키 확장.
 
 ## 세션 이력
 
