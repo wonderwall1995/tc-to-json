@@ -1,12 +1,32 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { executionColumnsOf, loadConfig, selectSources, sourceLabel, type Config, type Source } from "./config.ts";
+import { executionColumnsOf, loadConfig, rulesTarget, selectSources, sourceLabel, type Config, type Source } from "./config.ts";
+import {
+  candidatesFor,
+  CHANGE_LABEL,
+  classify,
+  evaluate,
+  gitUserName,
+  IMPACT_LABEL,
+  IMPACT_ORDER,
+  impactOf,
+  linkTc,
+  linkText,
+  loadRules,
+  parseAnswers,
+  parseChangeKind,
+  pendingChanges,
+  reviewTc,
+  unlinkTc,
+  type RuleIndex,
+  type TcImpact,
+} from "./rules.ts";
 import { BROKEN, checkRefs, loadCed, lookupRefs } from "./ced.ts";
 import { checkDeclaration, coverage, readNotApplicable, setNotApplicable } from "./coverage.ts";
 import { conflictText, diagnose, summarize, type Health } from "./health.ts";
 import { expand, type Fragments } from "./fragments.ts";
-import { isDeprecated, parseContext } from "./context.ts";
+import { isDeprecated, parseContext, requirementsOf } from "./context.ts";
 import { applyRestore, changedFields, HistoryStore, planRestore, type RestorePlan, type Revision } from "./history.ts";
 import { applyInit, planInit, planRename, planSetHeader } from "./init.ts";
 import type { Fields } from "./model.ts";
@@ -35,7 +55,18 @@ const USAGE = `사용법: node src/cli.ts <명령> [--config tc-to-json.config.j
   serve [--port 4317] [--dev]  로컬 대시보드(--dev: UI 검사기 포함)(127.0.0.1): 행·JSON 보기, JSON 편집, Preview, 적용, 이력·restore, 탭 등록·해제, 탭·헤더 준비
   restore <ID> --rev N [--apply]  JSON의 정의 필드를 Revision N으로 되돌림(실행 값 열은 유지). 시트는 다음 sync가 반영
 
-  --source <key>           sources 중 하나만 대상으로(set-header·rename-column은 source가 여럿이면 필수)`;
+규칙(설정 rules: 규칙 탭, sync·init이 함께 다룸. 규칙 버전 = 규칙 행의 Revision)
+  rules                    규칙 목록·현재 버전·내용 변경과 분류(의미 변경/표현만 수정/분류 필요)
+  classify <규칙> <rN> <의미|표현> [--by 이름]  내용 변경 하나를 분류(<dataDir>/rules/classifications.json)
+  impact [--all]           다시 볼 TC(의미 변경된 규칙에 연결, 검토 버전이 뒤처짐)·분류 대기·연결 오류·연결 없음.
+                           --all: 최신 TC도 나열. 연결 오류가 있으면 종료 코드 2
+  link <TC> <규칙> [--remove] [--apply] [--by 이름]  맥락 requirements에 규칙 연결(현재 버전으로 검토 표시)·해제
+  review <TC> [--rule 규칙] [--apply] [--by 이름]  '변경 없음' 확인: 연결의 검토 버전을 현재 버전으로(맥락 변경이라 TC Revision이 오름)
+  link-candidates [--min 0.3] [--all]  규칙 내용과 TC 내용의 키워드 일치로 연결 후보(LLM 없음, 승인은 link). --all: 연결 있는 TC도
+  rules-eval <정답표.json> [--min 0.3]  정답표 대비 연결 기반 영향 식별의 맞힘·누락·오탐과 연결 후보 재현율(기준선)
+
+  --source <key>           sources 중 하나만 대상으로(set-header·rename-column은 source가 여럿이면 필수)
+  --by <이름>              검토자 이름(기본: 설정 파일 폴더의 Git user.name)`;
 
 function oneSource(cfg: Config, key?: string): Source {
   const found = selectSources(cfg, key);
@@ -97,6 +128,9 @@ async function main(): Promise<number> {
       remove: { type: "boolean", default: false },
       "allow-deletes": { type: "string" },
       "allow-clears": { type: "string" },
+      by: { type: "string" },
+      rule: { type: "string" },
+      min: { type: "string" },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -130,6 +164,18 @@ async function main(): Promise<number> {
         else if (p.added.length === 0) console.log(`[${p.sheet}] 변경 없음 (기존 열: ${p.existing.join(" | ")})`);
         else if (p.existing.length === 0) console.log(`[${p.sheet}] 빈 헤더 채움: ${p.added.join(" | ")}`);
         else console.log(`[${p.sheet}] 끝에 열 추가: ${p.added.join(" | ")}  (기존 열 유지: ${p.existing.join(" | ")})`);
+        refused ||= p.refused !== undefined;
+      }
+      work.push([provider, plans]);
+    }
+    const rt = sourceKey ? undefined : rulesTarget(cfg);
+    if (rt) {
+      const provider = await providerFor(rt.src.spreadsheetId);
+      const plans = await planInit(rt.cfg, provider, [rt.src], false);
+      for (const p of plans) {
+        if (p.refused) console.log(`[${p.sheet}] (규칙) 건드리지 않음: ${p.refused}`);
+        else if (p.added.length === 0) console.log(`[${p.sheet}] (규칙) 변경 없음 (기존 열: ${p.existing.join(" | ")})`);
+        else console.log(`[${p.sheet}] (규칙) ${p.create ? "탭 생성 + 헤더" : "열 추가"}: ${p.added.join(" | ")}`);
         refused ||= p.refused !== undefined;
       }
       work.push([provider, plans]);
@@ -171,17 +217,27 @@ async function main(): Promise<number> {
 
   if (cmd === "sync") {
     // Plan every selected source first, then apply each on its own.
-    const planned: Array<{ src: Source; provider: TableProvider; store: JsonStore; plan: Plan }> = [];
+    const planned: Array<{ scfg: Config; src: Source; label: string; provider: TableProvider; store: JsonStore; plan: Plan }> = [];
     for (const src of selectSources(cfg, sourceKey)) {
       const provider = await providerFor(src.spreadsheetId);
       const store = new JsonStore(src.dataDir);
       const plan = await planSync(cfg, src, provider, store);
       if (multi) console.log(`== [${sourceLabel(src)}] ${src.sheet}`);
       printPlan(plan);
-      planned.push({ src, provider, store, plan });
+      planned.push({ scfg: cfg, src, label: sourceLabel(src), provider, store, plan });
+    }
+    // The rule tab syncs with every run that is not limited to one source.
+    const rt = sourceKey ? undefined : rulesTarget(cfg);
+    if (rt) {
+      const provider = await providerFor(rt.src.spreadsheetId);
+      const store = new JsonStore(rt.src.dataDir);
+      const plan = await planSync(rt.cfg, rt.src, provider, store);
+      console.log(`== [규칙] ${rt.src.sheet}`);
+      printPlan(plan);
+      planned.push({ scfg: rt.cfg, src: rt.src, label: "규칙", provider, store, plan });
     }
 
-    const idSets: Array<[string, Set<string>]> = planned.map((p) => [sourceLabel(p.src), p.plan.ids]);
+    const idSets: Array<[string, Set<string>]> = planned.filter((p) => p.scfg === cfg).map((p) => [sourceLabel(p.src), p.plan.ids]);
     for (const src of cfg.sources.filter((s) => !planned.some((p) => p.src === s))) {
       idSets.push([sourceLabel(src), new Set((await new JsonStore(src.dataDir).readAll()).records.keys())]);
     }
@@ -199,11 +255,11 @@ async function main(): Promise<number> {
     const allowClears = rawClears === undefined ? undefined : Number(rawClears);
     if (allowClears !== undefined && !(Number.isInteger(allowClears) && allowClears >= 0)) throw new Error(`--allow-clears ${rawClears}: 0 이상 정수`);
     let code = 0;
-    for (const { src, provider, store, plan } of planned) {
-      const tag = multi ? `[${sourceLabel(src)}] ` : "";
+    for (const { scfg, src, label, provider, store, plan } of planned) {
+      const tag = multi || scfg !== cfg ? `[${label}] ` : "";
       let revisions: Revision[];
       try {
-        revisions = await applySync(cfg, src, provider, store, plan, { allowDeletes, allowClears });
+        revisions = await applySync(scfg, src, provider, store, plan, { allowDeletes, allowClears });
       } catch (e) {
         if (e instanceof SyncBlockedError) {
           console.error(`${tag}반영 중단, 아무것도 쓰지 않음: 차단 항목을 먼저 해결하세요.`);
@@ -227,7 +283,123 @@ async function main(): Promise<number> {
       if (code === 0 && (plan.merge.conflicts.length > 0 || plan.held.size > 0)) code = 2;
     }
     if (frag.fragments) await new JsonStore(cfg.dataDir).writeJson("fragments.json", Object.fromEntries(frag.fragments));
+    if (cfg.rules) {
+      const pending = pendingChanges(await loadRules(cfg.rules));
+      if (pending.length) console.log(`규칙 내용 변경 ${pending.length}건 분류 필요: ${pending.map((c) => `${c.rule} r${c.rev}`).join(", ")} (rules로 확인, classify로 분류)`);
+    }
     return code;
+  }
+
+  if (cmd === "rules") {
+    const index = await requireRules(cfg);
+    console.log(`규칙 ${index.rules.size}개 (내용 열: ${index.contentColumns.join(", ")})`);
+    for (const r of [...index.rules.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+      console.log(`${r.id}  ${r.rev === 0 ? "버전 없음" : `r${r.rev}`}${r.deleted ? " 삭제됨" : ""}  ${index.contentColumns.map((c) => r.fields[c] ?? "").join(" / ")}`);
+      for (const c of r.changes) {
+        if (c.type === "deleted") {
+          console.log(`  r${c.rev} 삭제 (${c.at})`);
+          continue;
+        }
+        console.log(`  r${c.rev} ${c.kind ? `${CHANGE_LABEL[c.kind]}${c.by ? ` (${c.by})` : ""}` : "분류 필요"}  ${c.at}`);
+        for (const col of index.contentColumns) {
+          if ((c.before[col] ?? "") !== (c.after[col] ?? "")) console.log(`    [${col}] ${JSON.stringify(c.before[col] ?? "")} → ${JSON.stringify(c.after[col] ?? "")}`);
+        }
+      }
+    }
+    for (const i of index.issues) console.log(`주의 ${i}`);
+    const pending = pendingChanges(index);
+    if (pending.length) console.log(`분류 필요 ${pending.length}건: classify <규칙> <rN> <의미|표현>`);
+    return 0;
+  }
+
+  if (cmd === "classify") {
+    const [ruleId, revArg, kindArg] = rest;
+    const kind = parseChangeKind(kindArg ?? "");
+    const rev = Number((revArg ?? "").replace(/^r/, ""));
+    if (!ruleId || !Number.isInteger(rev) || !kind) {
+      console.log(USAGE);
+      return 1;
+    }
+    const index = await requireRules(cfg);
+    const by = await reviewer(values.by as string | undefined, values.config as string);
+    const c = await classify(cfg.rules!, index, ruleId, rev, kind, by);
+    console.log(`분류: ${c.rule} r${c.rev} ${CHANGE_LABEL[c.kind]} (${c.by}, ${c.at})${c.kind === "meaning" ? ". 연결된 TC는 impact에서 '다시 볼 TC'로 보임" : ""}`);
+    return 0;
+  }
+
+  if (cmd === "impact") {
+    const index = await requireRules(cfg);
+    const contextColumn = requireContext(cfg);
+    const impacts = (await loadRecords(cfg)).filter((r) => !sourceKey || selectSources(cfg, sourceKey).includes(r.src)).map((r) => impactOf(r.name, r.fields, contextColumn, index));
+    printImpacts(impacts, values.all as boolean);
+    for (const i of index.issues) console.log(`주의 ${i}`);
+    const pending = pendingChanges(index);
+    if (pending.length) console.log(`분류 필요 규칙 변경: ${pending.map((c) => `${c.rule} r${c.rev}`).join(", ")} (classify로 분류하면 영향이 정해짐)`);
+    return impacts.some((i) => i.state === "broken") ? 2 : 0;
+  }
+
+  if (cmd === "link" || cmd === "review") {
+    const [tcName, ruleArg] = rest;
+    if (!tcName || (cmd === "link" && !ruleArg)) {
+      console.log(USAGE);
+      return 1;
+    }
+    const index = await requireRules(cfg);
+    const contextColumn = requireContext(cfg);
+    const matches = (await loadRecords(cfg)).filter((r) => (r.name === tcName || r.id === tcName) && (!sourceKey || selectSources(cfg, sourceKey).includes(r.src)));
+    if (matches.length !== 1) {
+      console.error(matches.length === 0 ? `TC "${tcName}" 없음` : `"${tcName}"가 여러 곳에 있음: ${matches.map((m) => m.name).join(", ")} (<key>/<ID>로)`);
+      return 1;
+    }
+    const tc = matches[0]!;
+    const by = await reviewer(values.by as string | undefined, values.config as string);
+    let next: Fields;
+    if (cmd === "link") {
+      next = values.remove ? unlinkTc(tc.fields, contextColumn, ruleArg!) : linkTc(tc.fields, contextColumn, index, ruleArg!, by);
+      console.log(`${tc.name}: 규칙 ${ruleArg} ${values.remove ? "연결 해제" : `연결(r${index.rules.get(ruleArg!)!.rev} 검토, ${by})`}`);
+    } else {
+      const r = reviewTc(tc.fields, contextColumn, index, by, undefined, values.rule as string | undefined);
+      for (const u of r.updated) console.log(`${tc.name}: 규칙 ${u.rule} 검토 버전 r${u.from} → r${u.to} (변경 없음 확인, ${by})`);
+      for (const s of r.skipped) console.log(`${tc.name}: 규칙 ${s.rule} 건너뜀: ${s.why}`);
+      if (r.updated.length === 0) {
+        console.log("올릴 검토 버전 없음");
+        return r.skipped.length ? 2 : 0;
+      }
+      next = r.fields;
+    }
+    console.log(`[${contextColumn}]\n  전: ${tc.fields[contextColumn] ?? ""}\n  후: ${next[contextColumn] ?? ""}`);
+    if (!values.apply) return preview();
+    await new JsonStore(tc.src.dataDir).write(tc.id, next);
+    console.log("JSON 저장. 시트에는 다음 sync --apply가 반영합니다(맥락 열 변경이라 TC Revision이 오름).");
+    return 0;
+  }
+
+  if (cmd === "link-candidates" || cmd === "rules-eval") {
+    const index = await requireRules(cfg);
+    const contextColumn = requireContext(cfg);
+    const min = values.min === undefined ? undefined : Number(values.min);
+    if (min !== undefined && !(min >= 0 && min <= 1)) throw new Error(`--min ${values.min as string}: 0~1 사이 수`);
+    const records = (await loadRecords(cfg)).filter((r) => !sourceKey || selectSources(cfg, sourceKey).includes(r.src));
+    const { candidates, links } = candidatesFor(cfg, contextColumn, index, records, min);
+    if (cmd === "link-candidates") {
+      const linked = new Set(records.filter((r) => requirementsOf(parseContext(r.fields[contextColumn] ?? "").value).length > 0).map((r) => r.name));
+      const shown = candidates.filter((c) => values.all || !linked.has(c.tc));
+      console.log(`연결 후보 ${shown.length}개 (키워드 일치, 점수 ${min ?? 0.3} 이상, TC당 최대 3개${values.all ? "" : ", 연결 없는 TC만: --all로 전부"})`);
+      for (const c of shown) console.log(`  ${c.tc} → ${c.rule}  ${c.score.toFixed(2)}  (${c.shared.slice(0, 8).join(" ")})`);
+      const weak = links.filter((l) => l.score < (min ?? 0.3) / 2);
+      for (const l of weak) console.log(`주의 ${l.tc} → ${l.rule} 연결의 키워드 일치가 낮음(${l.score.toFixed(2)}): 잘못 연결인지 확인`);
+      console.log("승인: link <TC> <규칙> --apply");
+      return 0;
+    }
+    const [answersPath] = rest;
+    if (!answersPath) {
+      console.log(USAGE);
+      return 1;
+    }
+    const answers = parseAnswers(parseJson(await readFile(answersPath, "utf8")));
+    const impacts = records.map((r) => impactOf(r.name, r.fields, contextColumn, index));
+    printEvaluation(evaluate(impacts, answers, candidates));
+    return 0;
   }
 
   if (cmd === "coverage") {
@@ -316,6 +488,7 @@ async function main(): Promise<number> {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
+    const rules = cfg.rules ? await loadRules(cfg.rules) : undefined;
     const rows: Array<{ name: string; health: Health }> = [];
     for (const src of selectSources(cfg, sourceKey)) {
       const store = new JsonStore(src.dataDir);
@@ -341,6 +514,7 @@ async function main(): Promise<number> {
             ced: index,
             fragments,
             lastRevisionAt: last && last.kind !== "deleted" ? last.at : undefined,
+            rules,
             sheet: sheet && { conflicts: sheet.conflicts.get(id) ?? [], held: sheet.held.get(id) },
           }),
         });
@@ -477,6 +651,54 @@ function revLabel(r: Revision): string {
   if (r.kind === "restore") return `r${r.rev} 복원(r${r.from})`;
   const via = { json: "JSON", sheet: "시트", both: "양쪽", baseline: "기준" }[r.via ?? "both"];
   return `r${r.rev}(${via})`;
+}
+
+async function requireRules(cfg: Config): Promise<RuleIndex> {
+  if (!cfg.rules) throw new Error('설정 rules가 없음: {"rules": {"sheet": "규칙"}}를 추가하고 init --apply로 탭을 만드세요(README "규칙과 영향")');
+  return loadRules(cfg.rules);
+}
+
+function requireContext(cfg: Config): string {
+  if (!cfg.contextColumn) throw new Error("설정 contextColumn이 없어 맥락 requirements를 읽을 수 없음");
+  return cfg.contextColumn;
+}
+
+/** --by, or Git user.name in the config file's folder. */
+async function reviewer(by: string | undefined, configPath: string): Promise<string> {
+  if (by !== undefined && by.trim() !== "") return by.trim();
+  const name = await gitUserName(dirname(resolve(configPath)));
+  if (!name) throw new Error("검토자 이름을 정하지 못함: Git user.name을 설정하거나 --by <이름>");
+  return name;
+}
+
+function printImpacts(impacts: TcImpact[], all: boolean): void {
+  const count = (s: string) => impacts.filter((i) => i.state === s).length;
+  console.log(`TC ${impacts.length}개 · ${IMPACT_ORDER.map((s) => `${IMPACT_LABEL[s]} ${count(s)}`).join(" · ")}`);
+  for (const state of IMPACT_ORDER) {
+    if ((state === "ok" || state === "deprecated") && !all) continue;
+    const list = impacts.filter((i) => i.state === state);
+    if (list.length === 0) continue;
+    console.log(`${IMPACT_LABEL[state]} ${list.length}`);
+    for (const i of list) {
+      const notes = [...i.errors, ...i.links.filter((l) => l.state !== "current" || all).map(linkText)];
+      console.log(`  ${i.name}${notes.length ? `  ${notes.join("; ")}` : ""}`);
+    }
+  }
+}
+
+function printEvaluation(e: ReturnType<typeof evaluate>): void {
+  const pct = (a: number, b: number) => (b === 0 ? "-" : `${Math.round((a / b) * 100)}%`);
+  const predicted = e.found.length + e.falseAlarms.length;
+  console.log(`정답 영향 TC ${e.truth}개 · 식별 ${predicted}개 · 맞힘 ${e.found.length} · 누락 ${e.missed.length} · 오탐 ${e.falseAlarms.length}`);
+  console.log(`재현율 ${pct(e.found.length, e.truth)} · 정밀도 ${pct(e.found.length, predicted)}`);
+  for (const m of e.missed) console.log(`  누락 ${m.tc}: ${m.why}`);
+  for (const f of e.falseAlarms) console.log(`  오탐 ${f.tc}: ${f.why}`);
+  if (e.pending.length) console.log(`분류 대기 TC ${e.pending.length}개(아직 판단 안 됨): ${e.pending.join(", ")}`);
+  const c = e.candidateRecall;
+  console.log(`연결이 없거나 틀린 정답 영향 TC ${c.needed}개 중 키워드 후보에 정답 규칙이 있는 TC ${c.suggested.length}개${c.notSuggested.length ? ` (없음: ${c.notSuggested.join(", ")})` : ""}`);
+  for (const w of e.wrongLinks) console.log(`  정답표에 없는 연결 ${w.tc} → ${w.rule}`);
+  for (const m of e.missingLinks) console.log(`  빠진 연결 ${m.tc} → ${m.rule}`);
+  console.log("한계: 합성 표본과 정답표를 같은 작성자(Claude)가 만들었으므로 자기 채점이다. 실제 TC·규칙에서의 성능을 뜻하지 않는다.");
 }
 
 /** History of an ID in the selected sources. Accepts <key>/<ID>. */

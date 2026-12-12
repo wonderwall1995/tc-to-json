@@ -88,7 +88,7 @@ function markStale() {
 }
 
 // ---------- views ----------
-const VIEW_NAMES = { rows: "행", health: "Health", preview: "Preview", coverage: "Coverage", sources: "Suite·시트" };
+const VIEW_NAMES = { rows: "행", health: "Health", preview: "Preview", coverage: "Coverage", rules: "규칙 영향", sources: "Suite·시트" };
 
 function showView(name) {
   S.view = name;
@@ -99,6 +99,7 @@ function showView(name) {
   if (name === "preview") renderPreview();
   if (name === "health") renderHealth();
   if (name === "coverage") guard("Coverage", loadCoverage);
+  if (name === "rules") guard("규칙 영향", loadRulesView);
 }
 
 // ---------- view header (between app.header and the view) ----------
@@ -298,6 +299,141 @@ function renderCovCell() {
   );
 }
 
+// ---------- rules and impact (src/rules.ts) ----------
+// Rule versions are rule-row revisions. Only changes a person calls "meaning" (and deleted rules)
+// send linked TCs back for review; unclassified changes hold the decision.
+const IMPACT_ORDER = ["broken", "review", "pending", "unlinked", "ok", "deprecated"];
+const IMPACT_LABEL = { broken: "연결 오류", review: "다시 볼 TC", pending: "분류 대기", unlinked: "연결 없음", ok: "최신", deprecated: "폐기" };
+const CHANGE_LABEL = { meaning: "의미 변경", wording: "표현만 수정" };
+
+function changeText(c) {
+  return `r${c.rev} ${c.type === "deleted" ? "삭제" : c.kind ? CHANGE_LABEL[c.kind] : "분류 필요"}`;
+}
+
+function linkLine(l) {
+  if (l.state === "missing") return `규칙 "${l.rule}" 없음`;
+  if (l.state === "ahead") return `${l.rule}: 검토 r${l.reviewed} > 현재 r${l.current}`;
+  if (l.state === "unsynced") return `${l.rule}: 아직 버전 없음`;
+  if (l.state === "current") return l.reviewed === l.current ? `${l.rule} r${l.current} 검토됨` : `${l.rule} r${l.reviewed} 검토됨(현재 r${l.current}, 내용 변경 없음)`;
+  return `${l.rule} r${l.reviewed}→r${l.current}: ${l.changes.map(changeText).join(", ")}`;
+}
+
+async function loadRulesView() {
+  if (!S.state.rules) {
+    S.rules = null;
+    fill($("rules-chips"), h("p", { class: "muted" }, '설정에 규칙 탭이 없습니다. 설정 파일에 {"rules": {"sheet": "규칙"}}를 추가하고 Suite·시트 화면의 "탭·헤더 준비"로 탭을 만드세요.'));
+    for (const id of ["rules-pending", "rules-impact", "rules-table", "rules-issues", "rules-sync"]) fill($(id));
+    $("rules-preview").disabled = true;
+    return;
+  }
+  $("rules-preview").disabled = false;
+  S.rules = await api("GET", `${src()}/impact`);
+  renderRulesView();
+}
+
+function renderRulesView() {
+  const d = S.rules;
+  if (!d) return;
+  const count = (st) => d.impacts.filter((i) => i.state === st).length;
+  fill($("rules-chips"), IMPACT_ORDER.map((st) => h("span", { class: `chip ${count(st) ? `imp-${st}` : "dim"}` }, `${IMPACT_LABEL[st]} ${count(st)}`)));
+
+  const classifyBtn = (c, kind) => h("button", {
+    type: "button",
+    "data-ui-id": `rules.classify.${kind}`,
+    onclick: () => guard(`${c.rule} r${c.rev} ${CHANGE_LABEL[kind]}`, async () => {
+      await api("POST", "/rules/classify", { rule: c.rule, rev: c.rev, kind });
+      await loadTcs();
+    }),
+  }, CHANGE_LABEL[kind]);
+  fill($("rules-pending"),
+    d.pending.length ? h("h3", {}, `분류할 규칙 변경 ${d.pending.length}`) : null,
+    d.pending.length ? h("table", { class: "grid diff" },
+      h("thead", {}, h("tr", {}, h("th", {}, "규칙"), h("th", {}, "버전"), h("th", {}, "이전 내용"), h("th", {}, "새 내용"), h("th", {}, "분류"))),
+      h("tbody", {}, d.pending.map((c) => h("tr", { "data-ui-instance": `${c.rule}/r${c.rev}` },
+        h("td", {}, c.rule), h("td", {}, `r${c.rev}`),
+        h("td", { class: "before" }, d.contentColumns.map((k) => c.before[k] ?? "").join(" / ")),
+        h("td", { class: "after" }, d.contentColumns.map((k) => c.after[k] ?? "").join(" / ")),
+        h("td", {}, classifyBtn(c, "meaning"), " ", classifyBtn(c, "wording")),
+      ))),
+    ) : null,
+  );
+
+  const order = (i) => IMPACT_ORDER.indexOf(i.state);
+  const candidates = (name) => d.candidates.filter((c) => c.tc === name);
+  const act = (label, path, body) => guard(label, async () => {
+    await api("POST", path, body);
+    markStale();
+    await loadTcs();
+  });
+  fill($("rules-impact"),
+    h("thead", {}, h("tr", {}, h("th", {}, "ID"), h("th", {}, "영향"), h("th", {}, "연결된 규칙"), h("th", {}, "조치"))),
+    h("tbody", {}, [...d.impacts].sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name)).map((i) => h("tr", { "data-ui-instance": i.name },
+      h("td", {}, h("button", { type: "button", class: "link", onclick: () => select(i.name) }, i.name)),
+      h("td", {}, h("span", { class: `badge imp-${i.state}` }, IMPACT_LABEL[i.state])),
+      h("td", {}, i.errors.length || i.links.length ? h("ul", { class: "reasons" }, i.errors.map((e) => h("li", {}, e)), i.links.map((l) => h("li", {}, linkLine(l), " ",
+        h("button", { type: "button", class: "link muted", title: "이 연결을 맥락 requirements에서 지움", onclick: () => act(`${i.name} ↛ ${l.rule} 연결 해제`, `${src()}/tcs/${enc(i.name)}/link`, { rule: l.rule, on: false }) }, "해제")))) : h("span", { class: "muted" }, "없음")),
+      h("td", {},
+        i.state === "review" || i.state === "pending" ? h("button", {
+          type: "button",
+          "data-ui-id": "rules.review",
+          title: "TC를 바꿀 필요가 없음을 확인: 검토 버전을 현재 버전으로 올립니다(맥락 변경 → 다음 sync에서 TC Revision이 오름). TC를 고쳤다면 고친 뒤 누르세요.",
+          onclick: () => act(`${i.name} 변경 없음 확인`, `${src()}/tcs/${enc(i.name)}/review`, {}),
+        }, "변경 없음 확인") : null,
+        i.state !== "deprecated" ? candidates(i.name).map((c) => h("button", {
+          type: "button",
+          class: "cand",
+          "data-ui-id": "rules.link",
+          title: `키워드 일치 ${c.score.toFixed(2)}: ${c.shared.slice(0, 10).join(" ")}\n누르면 현재 버전으로 연결(함께 확인했다는 뜻)`,
+          onclick: () => act(`${i.name} → ${c.rule} 연결`, `${src()}/tcs/${enc(i.name)}/link`, { rule: c.rule, on: true }),
+        }, `+ ${c.rule} ${c.score.toFixed(2)}`)) : null,
+      ),
+    ))),
+  );
+
+  fill($("rules-table"),
+    h("thead", {}, h("tr", {}, h("th", {}, "규칙"), h("th", {}, "버전"), h("th", {}, d.contentColumns.join(" / ")), h("th", {}, "내용 변경"))),
+    h("tbody", {}, d.rules.map((r) => h("tr", { "data-ui-instance": r.id },
+      h("td", {}, r.id), h("td", {}, r.rev ? `r${r.rev}${r.deleted ? " 삭제됨" : ""}` : "버전 없음"), h("td", {}, r.content),
+      h("td", {}, r.changes.length ? r.changes.map(changeText).join(", ") : h("span", { class: "muted" }, "없음")),
+    ))),
+  );
+  const weak = d.links.filter((l) => l.score < 0.15);
+  fill($("rules-issues"),
+    weak.map((l) => h("li", {}, `${l.tc} → ${l.rule} 연결의 키워드 일치가 낮음(${l.score.toFixed(2)}): 잘못 연결인지 확인`)),
+    d.issues.map((x) => h("li", {}, x)),
+  );
+}
+
+async function rulesPreview() {
+  const p = await api("POST", "/rules/preview");
+  S.rulesPreview = p;
+  const c = p.counts;
+  const nothing = c.sheetUpdate + c.sheetAdd + c.jsonWrite + c.jsonDelete === 0;
+  const confirmNeeded = p.deletes.needsConfirm || p.clears.needsConfirm;
+  $("rules-apply").disabled = nothing || p.blockers.length > 0 || confirmNeeded;
+  fill($("rules-sync"),
+    p.blockers.length ? h("div", { class: "banner err" }, h("strong", {}, "차단: "), p.blockers.join(" / ")) : null,
+    confirmNeeded ? h("div", { class: "banner err" }, "대량 삭제·비우기 확인이 필요합니다: CLI sync --allow-deletes / --allow-clears로 반영하세요.") : null,
+    h("div", { class: "chips" },
+      chip("시트 수정", c.sheetUpdate, "st-update"), chip("시트 추가", c.sheetAdd, "st-add"), chip("JSON으로 들어옴", c.jsonWrite, "st-in"),
+      chip("JSON 삭제", c.jsonDelete, "st-del"), chip("충돌", c.conflicts, "st-conflict"), chip("보류", c.held, "st-held")),
+    nothing && !c.conflicts ? h("p", { class: "muted" }, `규칙 탭 "${p.sheet}"과 규칙 JSON이 같습니다.`) : null,
+    p.incoming.map((i) => h("div", { class: "incoming" }, h("strong", {}, i.id), " ", i.kind === "delete" ? h("span", { class: "badge st-del" }, "규칙 탭에서 삭제됨") : diffTable(i.changes))),
+    p.issues.length ? h("ul", { class: "issues" }, p.issues.map((x) => h("li", {}, x))) : null,
+  );
+  return nothing ? "바뀔 것 없음" : undefined;
+}
+
+async function rulesApply() {
+  const p = S.rulesPreview;
+  if (!p) return;
+  $("rules-apply").disabled = true;
+  const r = await api("POST", "/rules/apply", { planId: p.planId });
+  S.rulesPreview = null;
+  fill($("rules-sync"), h("p", { class: "muted" }, `규칙 반영 완료: 새 버전 ${r.revisions.length}개${r.pending ? `, 분류할 내용 변경 ${r.pending}건` : ""}`));
+  await loadTcs();
+}
+
 async function loadState() {
   S.state = await api("GET", "/state");
   renderSourceList();
@@ -388,6 +524,7 @@ async function loadTcs() {
   renderFooter();
   renderDirty();
   if (covOn()) await loadCoverage();
+  if (S.view === "rules") await loadRulesView();
 }
 
 // ---------- rows ----------
@@ -799,6 +936,8 @@ $("views").addEventListener("click", (e) => {
 });
 $("filter").addEventListener("input", renderRows);
 $("health-filter").addEventListener("change", renderHealth);
+$("rules-preview").addEventListener("click", () => guard("규칙 탭 Preview", rulesPreview));
+$("rules-apply").addEventListener("click", () => guard("규칙 적용", rulesApply));
 for (const id of ["cov-a", "cov-b"]) $(id).addEventListener("change", () => {
   S.cov[id === "cov-a" ? "a" : "b"] = $(id).value;
   if (S.cov.a === S.cov.b) S.cov[id === "cov-a" ? "b" : "a"] = S.state.axes.find((x) => x !== $(id).value) ?? "";

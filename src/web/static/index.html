@@ -31,6 +31,7 @@
           <button data-view="preview" data-ui-id="sidebar.views.preview">Preview</button>
           <button data-view="health" data-ui-id="sidebar.views.health">Health</button>
           <button data-view="coverage" data-ui-id="sidebar.views.coverage">Coverage</button>
+          <button data-view="rules" data-ui-id="sidebar.views.rules">규칙 영향</button>
           <button data-view="sources" data-ui-id="sidebar.views.sources">Suite·시트</button>
         </nav>
       </div>
@@ -90,6 +91,21 @@
           <div class="table-wrap" data-ui-id="coverage.table"><table id="cov-table" class="grid cov"></table></div>
           <div id="cov-cell" class="cov-cell" data-ui-id="coverage.cell"></div>
           <ul id="cov-issues" class="issues" data-ui-id="coverage.issues"></ul>
+        </section>
+
+        <section id="view-rules" class="view" data-ui-id="view.rules">
+          <div class="toolbar">
+            <button id="rules-preview" data-ui-id="rules.preview" title="규칙 탭을 읽어 로컬 규칙 JSON과 비교합니다(쓰지 않음)">규칙 탭 읽고 Preview</button>
+            <button id="rules-apply" class="danger" disabled data-ui-id="rules.apply">규칙 적용</button>
+            <span id="rules-note" class="muted" data-ui-id="rules.note">규칙 버전 = 규칙 행의 Revision. 내용이 바뀐 규칙은 사람이 의미 변경/표현만 수정을 고릅니다.</span>
+          </div>
+          <div id="rules-sync" data-ui-id="rules.sync"></div>
+          <div id="rules-chips" class="chips" data-ui-id="rules.summary"></div>
+          <div id="rules-pending" data-ui-id="rules.pending"></div>
+          <div class="table-wrap" data-ui-id="rules.impact"><table id="rules-impact" class="grid"></table></div>
+          <h3>규칙</h3>
+          <div class="table-wrap" data-ui-id="rules.table"><table id="rules-table" class="grid"></table></div>
+          <ul id="rules-issues" class="issues" data-ui-id="rules.issues"></ul>
         </section>
 
         <section id="view-sources" class="view" data-ui-id="view.sources">

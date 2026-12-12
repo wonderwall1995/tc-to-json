@@ -2,7 +2,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join, resolve } from "node:path";
-import { clearGuardOf, deleteGuardOf, executionColumnsOf, parseConfig, sourceLabel, type Config, type Source } from "../config.ts";
+import { clearGuardOf, deleteGuardOf, executionColumnsOf, parseConfig, rulesTarget, sourceLabel, type Config, type Source } from "../config.ts";
+import { candidatesFor, classify, gitUserName, impactOf, linkTc, loadRules, parseChangeKind, pendingChanges, reviewTc, unlinkTc } from "../rules.ts";
 import { isDeprecated, parseContext } from "../context.ts";
 import { loadCed } from "../ced.ts";
 import { checkDeclaration, coverage, readNotApplicable, setNotApplicable } from "../coverage.ts";
@@ -72,6 +73,8 @@ export interface DashboardOptions {
   configPath?: string;
   /** Development mode (pnpm dev): serve and load the UI inspector. Off for plain serve. */
   dev?: boolean;
+  /** Reviewer name for rule classifications, reviews and links. Undefined: Git user.name. */
+  reviewer?: string;
 }
 
 export function createDashboard(initial: Config, providerFor: ProviderFor, opts: DashboardOptions = {}): Dashboard {
@@ -122,7 +125,33 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
       const provider = await providerFor(id || undefined);
       out.push({ spreadsheetId: id || null, provider, plans: await planInit(cfg, provider, sources, id === "") });
     }
+    const rt = rulesTarget(cfg);
+    if (rt) {
+      const provider = await providerFor(rt.src.spreadsheetId);
+      out.push({ spreadsheetId: rt.src.spreadsheetId ?? null, provider, plans: await planInit(rt.cfg, provider, [rt.src], false) });
+    }
     return out;
+  }
+
+  /** Rule tab is plan slot -1 next to the Suites' indexes. */
+  const RULES_SLOT = -1;
+
+  async function rulesIndex() {
+    return cfg.rules ? loadRules(cfg.rules) : undefined;
+  }
+
+  function needRules() {
+    if (!cfg.rules) throw new HttpError(409, '설정 rules(규칙 탭)가 없음: {"rules": {"sheet": "규칙"}}를 추가하세요');
+    if (!cfg.contextColumn) throw new HttpError(409, "설정 contextColumn이 없어 맥락 requirements를 쓸 수 없음");
+    return { rules: cfg.rules, contextColumn: cfg.contextColumn };
+  }
+
+  /** Reviewer: Git user.name in the config file's folder (or the working folder). */
+  async function reviewer(): Promise<string> {
+    if (opts.reviewer) return opts.reviewer;
+    const name = await gitUserName(configPath ? dirname(configPath) : process.cwd());
+    if (!name) throw new HttpError(409, "검토자 이름을 정하지 못함: Git user.name을 설정하세요");
+    return name;
   }
 
   const source = (i: string): { src: Source; index: number } => {
@@ -167,6 +196,7 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
       contextColumn: cfg.contextColumn ?? null,
       executionColumns: exec,
       sources,
+      rules: cfg.rules ? { sheet: cfg.rules.sheet, idColumn: cfg.rules.idColumn, contentColumns: cfg.rules.contentColumns } : null,
     };
   }
 
@@ -176,6 +206,7 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
     const local = await store.readAll();
     const frags = await fragments();
     const ced = cfg.contextColumn ? await loadCed(cfg.cedDir ?? "ced") : undefined;
+    const rules = await rulesIndex().catch(() => undefined);
     // Conflicts are known only from this Suite's last Preview (the sheet is read on Preview only).
     const held = plans.get(index)?.plan;
     const conflicts = new Map<string, string[]>();
@@ -203,6 +234,7 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
           ced,
           fragments: frags,
           lastRevisionAt: last && last.kind !== "deleted" ? last.at : undefined,
+          rules,
           sheet: held && { conflicts: conflicts.get(id) ?? [], held: held.held.get(id) },
         }),
       });
@@ -290,6 +322,48 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
       }
       return { notApplicable: await setNotApplicable(cfg.dataDir, decl, body.on !== false) };
     }
+    // POST /api/rules/classify {rule, rev, kind: meaning|wording}: a person's call on one rule content change.
+    if (parts.length === 3 && parts[1] === "rules" && parts[2] === "classify" && method === "POST") {
+      const { rules } = needRules();
+      const body = (await readBody(req)) as { rule?: unknown; rev?: unknown; kind?: unknown };
+      const kind = typeof body.kind === "string" ? parseChangeKind(body.kind) : undefined;
+      if (typeof body.rule !== "string" || typeof body.rev !== "number" || !Number.isInteger(body.rev) || !kind) throw new HttpError(400, "rule(문자열)·rev(정수)·kind(meaning|wording) 필요");
+      try {
+        return await classify(rules, await loadRules(rules), body.rule, body.rev, kind, await reviewer());
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(400, (e as Error).message);
+      }
+    }
+    // POST /api/rules/preview, /api/rules/apply: sync the rule tab like a Suite (same merge, guards and history).
+    if (parts.length === 3 && parts[1] === "rules" && (parts[2] === "preview" || parts[2] === "apply") && method === "POST") {
+      const rt = rulesTarget(cfg);
+      if (!rt) throw new HttpError(409, "설정 rules(규칙 탭)가 없음");
+      const provider = await providerFor(rt.src.spreadsheetId);
+      const rstore = new JsonStore(rt.src.dataDir);
+      if (parts[2] === "preview") {
+        const plan = await planSync(rt.cfg, rt.src, provider, rstore);
+        const planId = randomUUID();
+        plans.set(RULES_SLOT, { planId, plan });
+        return { planId, sheet: rt.src.sheet, ...buildPreview(plan, rt.cfg.columns) };
+      }
+      const body = (await readBody(req)) as { planId?: unknown; allowDeletes?: unknown; allowClears?: unknown };
+      const held = plans.get(RULES_SLOT);
+      if (!held || held.planId !== body.planId) throw new HttpError(409, "이 Preview는 최신이 아님: 다시 Preview하세요");
+      plans.delete(RULES_SLOT);
+      try {
+        const revisions = await applySync(rt.cfg, rt.src, provider, rstore, held.plan, {
+          allowDeletes: typeof body.allowDeletes === "number" ? body.allowDeletes : undefined,
+          allowClears: typeof body.allowClears === "number" ? body.allowClears : undefined,
+        });
+        return { applied: true, revisions, pending: pendingChanges(await loadRules(cfg.rules!)).length };
+      } catch (e) {
+        if (e instanceof SyncBlockedError || e instanceof SheetChangedError || e instanceof LocalChangedError || e instanceof MassDeleteError || e instanceof MassClearError) {
+          throw new HttpError(409, `반영 중단, 아무것도 쓰지 않음: ${e.message}. 다시 Preview하세요`);
+        }
+        throw e;
+      }
+    }
     if (parts[1] !== "sources" || parts[2] === undefined) throw new HttpError(404, "없는 API");
     const { src, index } = source(parts[2]);
     const store = new JsonStore(src.dataDir);
@@ -311,6 +385,50 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
     }
 
     if (rest.length === 1 && rest[0] === "tcs" && method === "GET") return listTcs(src, index);
+
+    // GET /api/sources/:i/impact: rules with their changes, this Suite's TCs by impact, and link candidates.
+    if (rest.length === 1 && rest[0] === "impact" && method === "GET") {
+      const { contextColumn } = needRules();
+      const index = (await rulesIndex())!;
+      const local = await store.readAll();
+      const records = [...local.records].map(([id, fields]) => ({ name: id, fields }));
+      const { candidates, links } = candidatesFor(cfg, contextColumn, index, records);
+      return {
+        rules: [...index.rules.values()].sort((a, b) => a.id.localeCompare(b.id)).map((r) => ({ id: r.id, rev: r.rev, deleted: r.deleted, content: index.contentColumns.map((c) => r.fields[c] ?? "").join(" / "), changes: r.changes })),
+        contentColumns: index.contentColumns,
+        pending: pendingChanges(index),
+        impacts: records.map((r) => impactOf(r.name, r.fields, contextColumn, index)),
+        candidates,
+        links,
+        issues: [...index.issues, ...local.issues],
+      };
+    }
+    // POST /api/sources/:i/tcs/:id/review {rule?}: "no change needed", reviewed version up to the current one.
+    // POST /api/sources/:i/tcs/:id/link {rule, on}: link (at the current version) or unlink. Both write local JSON only.
+    if (rest.length === 3 && rest[0] === "tcs" && (rest[2] === "review" || rest[2] === "link") && method === "POST") {
+      const { rules, contextColumn } = needRules();
+      const id = checkId(rest[1]);
+      const body = (await readBody(req)) as { rule?: unknown; on?: unknown };
+      const local = await store.readAll();
+      const fields = local.records.get(id);
+      if (!fields) throw new HttpError(404, `TC "${id}" 없음`);
+      const index = await loadRules(rules);
+      const by = await reviewer();
+      try {
+        if (rest[2] === "review") {
+          const r = reviewTc(fields, contextColumn, index, by, undefined, typeof body.rule === "string" ? body.rule : undefined);
+          if (r.updated.length) await store.write(id, r.fields);
+          return { updated: r.updated, skipped: r.skipped, by };
+        }
+        if (typeof body.rule !== "string" || body.rule === "") throw new HttpError(400, "rule 필요");
+        const next = body.on === false ? unlinkTc(fields, contextColumn, body.rule) : linkTc(fields, contextColumn, index, body.rule, by);
+        await store.write(id, next);
+        return { ok: true, context: next[contextColumn] ?? "", by };
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(400, (e as Error).message);
+      }
+    }
 
     // Display settings of this Suite (<dataDir>/view.json). Hiding a column changes the dashboard only.
     if (rest.length === 1 && rest[0] === "view" && method === "GET") return readView(src.dataDir);

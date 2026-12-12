@@ -91,6 +91,7 @@ node src/cli.ts serve --port 4400 --config <설정>   # UI 검사기 없이
 
 - `db`: `테이블.컬럼` 목록(CED 노트의 `appearsIn`과 연결), `ced`: CED 키 노트 이름. 그 밖의 키는 자유.
 - `status`: `"active"` 또는 `"deprecated"`(검증 대상이 폐기된 TC, 이유는 `reason`에 자유롭게). `reviewedAt`: `"YYYY-MM-DD"`, CED가 바뀐 뒤 TC를 검토했지만 고칠 것이 없었을 때 적는다. 둘 다 아래 Health 진단에 쓰인다.
+- `requirements`: `[{"id": "LOCK-01", "rev": 2, "by": "이름", "at": "YYYY-MM-DD"}]` 이 TC가 따르는 규칙(규칙 탭)과 사람이 확인한 규칙 버전. 보통 `link`·`review` 명령이나 대시보드가 적는다. 아래 "규칙과 영향".
 - 형식이 틀리면 sync가 "주의 맥락 …"으로 알려 주지만 동기화는 막지 않는다. `show <ID>`는 맥락을 보기 좋게 펼친다.
 - 열 이름 변경: `node src/cli.ts rename-column <옛> <새> [--apply]`. 데이터는 제자리, 다음 sync에서 JSON 키도 바뀐다. 설정의 columns·axes·contextColumn은 직접 맞춘다.
 
@@ -165,13 +166,13 @@ TC 자체의 품질 상태다. 제품 테스트 결과(Pass/Fail, `결과` 열)�
 | 상태 | 판정 |
 | --- | --- |
 | DEPRECATED | 맥락 `status: "deprecated"` |
-| BROKEN | 맥락 형식 오류, 깨진 CED 참조·대소문자 불일치(`ced-check` 오류), 정의되지 않은 `@조각`, 시트 대조에서 보류된 행 |
+| BROKEN | 맥락 형식 오류, 깨진 CED 참조·대소문자 불일치(`ced-check` 오류), 정의되지 않은 `@조각`, 시트 대조에서 보류된 행, 없는 규칙·현재보다 큰 검토 버전 |
 | CONFLICTED | 시트를 읽었을 때 같은 칸을 양쪽에서 다르게 고친 충돌 |
-| STALE | 참조한 CED 노트(`ced` 직접 또는 `db` 컬럼이 든 노트)의 `updated`가 TC의 마지막 Revision과 `reviewedAt`보다 늦음 |
-| UNVERIFIED | 맥락에 `db`·`ced` 근거 없음, 확인 안 된·모호한 노트, CED에 없는 컬럼, CED 노트 없음, 이력·`reviewedAt`이 없어 비교 불가 |
+| STALE | 연결된 규칙이 검토 버전 이후 의미 변경·삭제됨, 또는 참조한 CED 노트(`ced` 직접 또는 `db` 컬럼이 든 노트)의 `updated`가 TC의 마지막 Revision과 `reviewedAt`보다 늦음 |
+| UNVERIFIED | 맥락에 `db`·`ced`·`requirements` 근거 없음, 연결된 규칙의 변경이 분류 대기, 규칙 탭 설정 없음, 확인 안 된·모호한 노트, CED에 없는 컬럼, CED 노트 없음, 이력·`reviewedAt`이 없어 비교 불가 |
 | VALID | 위 사유가 없음 |
 
-STALE은 TC를 고쳐 sync하면(새 Revision) 또는 맥락에 `reviewedAt`을 적으면 풀린다.
+CED 기반 STALE은 TC를 고쳐 sync하면(새 Revision) 또는 맥락에 `reviewedAt`을 적으면 풀린다. 규칙 기반 STALE은 TC의 다른 필드를 고쳐도 풀리지 않고, 검토 버전을 올려야(`review`) 풀린다.
 
 ## Coverage
 
@@ -187,3 +188,34 @@ STALE은 TC를 고쳐 sync하면(새 Revision) 또는 맥락에 `reviewedAt`을 
 - '적용 대상 아님'은 `<dataDir>/coverage.json`(`{"schemaVersion": 1, "notApplicable": [{"axes": [축A, 축B], "cell": [값A, 값B], "reason": "…"}]}`, Git 포함, 시트와 동기화하지 않음)에 둔다. 축 순서는 상관없다. 지정은 CLI `not-applicable` 또는 대시보드.
 - TC가 있는데 지정돼 있거나, 어떤 TC도 쓰지 않는 값을 가리키는 지정은 '주의'로 알린다(지정은 지우지 않음).
 - CLI `coverage`는 모든 source를 합쳐 보고(`--source`로 좁힘), 대시보드 Coverage 화면은 현재 Suite만 본다. 칸을 누르면 TC 목록(눌러서 행으로 이동)과 지정·해제.
+
+## 규칙과 영향
+
+규칙(기획·정책)이 바뀌었을 때 다시 볼 TC를 찾는다. 수정안 작성·검토·적용은 다음 단계(REQ-0014)다.
+
+1. 설정에 규칙 탭을 추가하고 `init --apply`로 탭·헤더를 만든다. 규칙은 TC 시트와 다른 탭에 한 행씩 적는다(TC 시트에는 규칙 ID 열을 두지 않는다).
+
+   ```json
+   "rules": { "sheet": "규칙" }
+   ```
+
+   선택 키: `idColumn`(기본 `규칙 ID`), `columns`(기본 `규칙 ID | 기능 | 규칙 내용 | 출처 | 상태`), `contentColumns`(바뀌면 분류할 열, 기본 `규칙 내용`), `spreadsheetId`.
+2. `sync`(source를 고르지 않았을 때)가 규칙 탭도 함께 동기화한다. 로컬은 `<dataDir>/rules/`(tcs·history·classifications.json, Git 포함). **규칙 버전 = 규칙 행의 Revision**이다. 출처·상태처럼 내용 열이 아닌 열만 바뀌면 버전은 오르지만 분류할 변경은 아니다.
+3. 내용 열이 바뀌면 사람이 분류한다: `classify <규칙> <rN> <의미|표현>`(대시보드 '규칙 영향' 화면의 버튼도 같음). 분류 전에는 연결된 TC를 '분류 대기'로 둔다. 규칙 삭제는 분류 없이 의미 변경으로 본다.
+4. TC를 규칙에 연결한다: `link <TC> <규칙> --apply`(현재 버전으로 검토 표시, 검토자는 Git `user.name` 또는 `--by`). 후보는 `link-candidates`(규칙과 TC 글자의 2글자 조각·숫자 일치, LLM 없음)로 보고 사람이 승인한다.
+5. `impact`로 본다: **다시 볼 TC**(의미가 바뀐 규칙에 연결됐고 검토 버전이 뒤처짐), 분류 대기, 연결 오류(없는 규칙 등), **연결 없음**(어떤 규칙에도 연결 안 됨: 규칙이 바뀌어도 찾지 못함). 대시보드는 '규칙 영향' 화면.
+6. TC를 고쳤거나 고칠 필요가 없으면 `review <TC> [--rule 규칙] --apply`로 검토 버전을 올린다. 맥락 칸이 바뀌므로 다음 sync에서 TC Revision이 오른다.
+
+연결 기반 식별의 한계: 연결이 빠지거나 틀리면 영향도 빠지거나 틀리고, 연결된 TC가 모두 고칠 대상인 것도 아니다. 합성 표본으로 잰 기준선이 아래에 있다.
+
+### 합성 표본: 로그인 잠금 정책
+
+`examples/lockout/`에 가상의 규칙 5개(v1→v2: LOCK-01 5회→3회 의미 변경, LOCK-02 표현만, LOCK-03 안내에 남은 시간 추가, LOCK-05 출처만)와 TC 21개, 정답표 `answers.json`(영향 TC·기대 변경·참 연결)이 있다. 실제 제품과 무관한 합성 데이터다.
+
+```powershell
+node examples/lockout/setup.ts <빈 폴더> --classify   # v1 sync → 규칙 탭 v2로 교체 → sync → 정답표대로 분류
+node src/cli.ts impact --config <폴더>/config.json
+node src/cli.ts rules-eval examples/lockout/answers.json --config <폴더>/config.json
+```
+
+기준선(2026-12-13): 정답 영향 TC 10개 중 맞힘 5·누락 5·오탐 3(재현율 50%, 정밀도 63%). 누락은 연결 없음 2·다른 규칙에만 연결 3, 오탐은 연결은 맞지만 바꿀 필요 없는 TC 2·잘못 연결 1. 연결이 없거나 틀린 영향 TC 5개 중 3개는 키워드 후보에 정답 규칙이 나왔다. 표본과 정답표를 같은 작성자(Claude)가 만들었으므로 자기 채점이며 실제 TC에서의 성능을 뜻하지 않는다.

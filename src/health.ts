@@ -1,7 +1,8 @@
 import { BROKEN, checkRefs, findNotes, type CedIndex, type CedNote } from "./ced.ts";
-import { parseContext } from "./context.ts";
+import { parseContext, requirementsOf } from "./context.ts";
 import { expand, type Fragments } from "./fragments.ts";
 import type { Fields } from "./model.ts";
+import { linkStatus, linkText, type RuleIndex } from "./rules.ts";
 
 /**
  * TestCase Health: the state of the TC itself, apart from the product's Pass/Fail.
@@ -32,6 +33,11 @@ export interface HealthInput {
   fragments?: Fragments;
   /** Time of the TC's last revision in history (ISO); undefined when it has none. */
   lastRevisionAt?: string;
+  /**
+   * Rule versions for context `requirements`. Undefined: no rule tab configured.
+   * For linked rules, staleness is judged by the reviewed rule version, not by the TC's last edit.
+   */
+  rules?: RuleIndex;
   /**
    * Sheet comparison for this TC. Undefined: the sheet was not read, so conflicts are unknown.
    * conflicts: merge conflicts; held: why the record was held back from the sync.
@@ -90,7 +96,14 @@ export function diagnose(input: HealthInput): Health {
       }
       stale(input, ctx.value?.reviewedAt, related(ced, db, cedRefs), add);
     }
-    if (db.length + cedRefs.length === 0) add("UNVERIFIED", "맥락에 db·ced 근거 없음");
+    const reqs = requirementsOf(ctx.value);
+    if (reqs.length > 0 && !input.rules) add("UNVERIFIED", "맥락 requirements가 있지만 설정 rules(규칙 탭)가 없어 확인하지 못함");
+    for (const l of input.rules ? reqs.map((r) => linkStatus(input.rules!, r)) : []) {
+      if (l.state === "missing" || l.state === "ahead") add("BROKEN", linkText(l));
+      else if (l.state === "meaning") add("STALE", `${linkText(l)}: TC를 고치거나 '변경 없음' 검토(review)`);
+      else if (l.state === "pending" || l.state === "unsynced") add("UNVERIFIED", linkText(l));
+    }
+    if (db.length + cedRefs.length + reqs.length === 0) add("UNVERIFIED", "맥락에 db·ced·requirements 근거 없음");
   }
 
   const states = new Set(reasons.map((r) => r.state));

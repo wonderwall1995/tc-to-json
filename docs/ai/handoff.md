@@ -1,5 +1,16 @@
 # 인수인계
 
+## 2026-12-13 Claude — REQ-0013 규칙 근거·TC 연결·영향 식별 완료
+
+- 활성 작업·세션: [REQ-0013](tasks/REQ-0013/README.md) 완료, 세션 [2026-12-12_210905_UTC_claude_0660050c](tasks/REQ-0013/sessions/2026-12-12_210905_UTC_claude_0660050c.md). 다음은 [REQ-0014](tasks/REQ-0014/README.md)(수정안·검토·적용, 정의만 됨).
+- 기준: `main`, HEAD `5aed946`(origin보다 문서 커밋이 앞설 수 있음, 이번에 커밋·푸시 안 함). 시작 시 미추적 `data/snapshots/`·`docs/ai/verification.json`만 있었고 보존.
+- 변경(미커밋): 새 `src/rules.ts`·`test/rules.test.ts`·`examples/lockout/`, 수정 `src/config.ts`(설정 `rules`)·`context.ts`(`requirements`)·`health.ts`·`cli.ts`(rules·classify·impact·link·review·link-candidates·rules-eval, sync·init 규칙 탭)·`web/server.ts`·`web/static/*`('규칙 영향' 화면)·`test/context.test.ts`(선행 결함 수정)·README·decisions·context.
+- 결정: decisions 2026-12-13 6건(규칙 버전 = 규칙 행 Revision, 내용 열 해시 + 사람 분류, 삭제 = 의미 변경, `requirements: [{id, rev, by, at}]`, 연결 = 현재 버전 검토, Health 규칙 기준 STALE, 키워드 후보, 표본·기준선, 대시보드 API).
+- 검증: `pnpm test` 87개 통과·skip 0, `pnpm typecheck` exit 0, 하네스 `verify projects/tc-to-json` exit 0(test·typecheck·security 모두 passed, JS/TS SAST 발견 0).
+- 실제 동작: 합성 표본으로 CLI 전 흐름(분류→영향→후보→기준선→review·link→sync·init)과 headless Edge 대시보드(분류·변경 없음 확인·후보 연결·규칙 탭 Preview·Health, 페이지 오류 0) 확인. 기준선 재현율 50%·정밀도 63%(자기 채점).
+- 미검증([누적 목록](tasks/REQ-0013/unverified.md)): 실제 Google Sheets 규칙 탭, 실제 데이터에서의 후보 품질, 대량 성능, 대시보드의 규칙 탭 대량 확인(CLI 안내), 여러 Suite 전환, 마지막 문구 수정 뒤 화면 재촬영.
+- 실패·주의: CRLF 파일에 PowerShell 여러 줄 치환이 일부만 적용된 일이 있어 Edit 도구로 다시 적용. `C:\data` 잔여 파일은 이미 없어 삭제 불필요.
+- 다음 시작점: 사용자 커밋 요청 시 `(REQ-0013)`·Claude trailer로 커밋. `data/snapshots/` 커밋 여부 미정. Codex 검토 제안(자동 호출 안 함). 그 뒤 `/req` 이어가기 → REQ-0014.
 ## 2026-12-13 Codex 제품 방향 분석 — REQ 사용 안 함
 
 - 목표·상태: 사용자 요청에 따라 현재 구현과 LLM을 통한 TC 회복·결정/상태 모델·TMS·통합 프레임워크 구상을 분석했다. [분석 문서](../plan/2026-12-13-product-direction-analysis.md)에 코드 근거·간격·역할·첫 검증 시나리오를 기록했다. 논의용 제안이며 새 기획 합의나 구현 착수가 아니다.

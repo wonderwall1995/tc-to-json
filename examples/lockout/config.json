@@ -1,0 +1,30 @@
+{
+  "provider": {
+    "type": "file",
+    "path": "sheet.json"
+  },
+  "sheet": "TC",
+  "idColumn": "ID",
+  "columns": [
+    "ID",
+    "대분류",
+    "중분류",
+    "사전 조건",
+    "동작",
+    "기대 결과",
+    "결과",
+    "맥락"
+  ],
+  "axes": [
+    "대분류",
+    "중분류"
+  ],
+  "contextColumn": "맥락",
+  "executionColumns": [
+    "결과"
+  ],
+  "dataDir": "data",
+  "rules": {
+    "sheet": "규칙"
+  }
+}

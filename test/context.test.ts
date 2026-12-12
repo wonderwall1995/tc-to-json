@@ -35,7 +35,7 @@ const raw = {
 test("sync reports bad context cells but still syncs", async () => {
   const dir = await mkdtemp(join(tmpdir(), "tc2j-ctx-"));
   try {
-    const cfg = { ...parseConfig(raw, "/"), dataDir: dir };
+    const cfg = parseConfig({ ...raw, dataDir: dir }, "/");
     const p = new MemoryProvider({
       TC: [
         ["ID", "동작", "맥락"],
@@ -57,7 +57,7 @@ test("sync reports bad context cells but still syncs", async () => {
 test("renaming a header moves JSON keys on the next sync", async () => {
   const dir = await mkdtemp(join(tmpdir(), "tc2j-ren-"));
   try {
-    const cfg = { ...parseConfig(raw, "/"), dataDir: dir };
+    const cfg = parseConfig({ ...raw, dataDir: dir }, "/");
     const p = new MemoryProvider({ TC: [["ID", "동작", "DB 컬럼"], ["T1", "a", "users.balance"]] });
     const store = new JsonStore(dir);
     await applySync(cfg, cfg.sources[0]!, p, store, await planSync(cfg, cfg.sources[0]!, p, store));

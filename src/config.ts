@@ -40,7 +40,27 @@ export interface Config {
   clearGuard?: number;
   /** Folder of copied CED product folders. Undefined means <config folder>/ced. */
   cedDir?: string;
+  /** Rule tab: the approved basis TCs link to (context `requirements`). Undefined means no rules. */
+  rules?: RulesConfig;
 }
+
+/**
+ * One sheet tab of rules (one row per rule), synced like a TC tab into <dataDir>/rules.
+ * A rule's TC Revision in that history is its version.
+ */
+export interface RulesConfig {
+  sheet: string;
+  spreadsheetId?: string;
+  idColumn: string;
+  /** Header template for init; starts with idColumn. */
+  columns: string[];
+  /** Columns whose change is a change of the rule itself (to be classified meaning/wording). */
+  contentColumns: string[];
+  dataDir: string;
+}
+
+export const DEFAULT_RULE_COLUMNS = ["규칙 ID", "기능", "규칙 내용", "출처", "상태"];
+export const DEFAULT_RULE_CONTENT_COLUMNS = ["규칙 내용"];
 
 /** Columns that hold run results, not the TC definition, when the config names none. */
 export const DEFAULT_EXECUTION_COLUMNS = ["결과"];
@@ -119,9 +139,11 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
   const dataDir = resolve(baseDir, typeof o.dataDir === "string" ? o.dataDir : "data");
   const fragmentSheet = typeof o.fragmentSheet === "string" && o.fragmentSheet !== "" ? o.fragmentSheet : undefined;
 
+  const sources = parseSources(o, provider, dataDir, fragmentSheet);
   return {
     provider,
-    sources: parseSources(o, provider, dataDir, fragmentSheet),
+    sources,
+    rules: parseRules(o.rules, provider, dataDir, sources, fragmentSheet),
     headerRow,
     idColumn,
     axes: axes as string[],
@@ -168,6 +190,48 @@ function parseSources(o: Record<string, unknown>, provider: ProviderConfig, data
     sources.push({ key, spreadsheetId, sheet, dataDir: join(dataDir, "sources", key) });
   });
   return sources;
+}
+
+/** `"rules": { "sheet": "규칙", "idColumn"?, "columns"?, "contentColumns"?, "spreadsheetId"? }` */
+function parseRules(raw: unknown, provider: ProviderConfig, dataDir: string, sources: Source[], fragmentSheet?: string): RulesConfig | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("설정 rules: 객체여야 함");
+  const r = raw as Record<string, unknown>;
+  const sheet = str(r, "sheet", "rules.");
+  const idColumn = r.idColumn === undefined ? DEFAULT_RULE_COLUMNS[0]! : str(r, "idColumn", "rules.");
+  const list = (key: string, fallback: string[]): string[] => {
+    const v = r[key] ?? fallback;
+    if (!Array.isArray(v) || v.length === 0 || v.some((c) => typeof c !== "string" || c.trim() === "")) throw new Error(`설정 rules.${key}: 비어 있지 않은 문자열 배열`);
+    return v as string[];
+  };
+  // The default template's ID column gives way to a custom idColumn.
+  const columns = [idColumn, ...list("columns", DEFAULT_RULE_COLUMNS).filter((c) => c !== idColumn && (r.columns !== undefined || c !== DEFAULT_RULE_COLUMNS[0]))];
+  const contentColumns = list("contentColumns", DEFAULT_RULE_CONTENT_COLUMNS);
+  if (contentColumns.includes(idColumn)) throw new Error(`설정 rules.contentColumns: ID 열 "${idColumn}"은 넣을 수 없음`);
+  for (const c of contentColumns) if (!columns.includes(c)) throw new Error(`설정 rules.contentColumns "${c}": rules.columns에 없음`);
+  let spreadsheetId: string | undefined;
+  if (r.spreadsheetId !== undefined) {
+    if (provider.type !== "sheets") throw new Error('설정 rules.spreadsheetId: provider.type이 "sheets"일 때만');
+    spreadsheetId = str(r, "spreadsheetId", "rules.");
+    if (spreadsheetId === provider.spreadsheetId) spreadsheetId = undefined;
+  }
+  if (spreadsheetId === undefined && sheet === fragmentSheet) throw new Error(`설정 rules.sheet "${sheet}": 조각 탭(fragmentSheet)과 같음`);
+  if (sources.some((s) => s.sheet === sheet && s.spreadsheetId === spreadsheetId)) throw new Error(`설정 rules.sheet "${sheet}": TC 탭과 같음(규칙은 별도 탭)`);
+  return { sheet, spreadsheetId, idColumn, columns, contentColumns, dataDir: join(dataDir, "rules") };
+}
+
+/**
+ * The rule tab as a sync target: same merge, guards and history as a TC tab,
+ * with its own ID column and header, and no context, execution or axis columns.
+ */
+export function rulesTarget(cfg: Config): { cfg: Config; src: Source } | undefined {
+  const r = cfg.rules;
+  if (!r) return undefined;
+  const src: Source = { key: "", sheet: r.sheet, spreadsheetId: r.spreadsheetId, dataDir: r.dataDir };
+  return {
+    cfg: { ...cfg, idColumn: r.idColumn, columns: r.columns, contextColumn: undefined, executionColumns: [], axes: [], fragmentSheet: undefined, sources: [src], headerRow: 1 },
+    src,
+  };
 }
 
 /** Pick sources by key; no key means all of them. */

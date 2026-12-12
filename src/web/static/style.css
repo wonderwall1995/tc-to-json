@@ -306,3 +306,13 @@ button.hl.picked { border-color: currentColor; font-weight: 600; }
 .badge.cov-badge-gap { background: var(--held); color: var(--held-ink); }
 .badge.cov-badge-not-applicable { background: var(--del); color: var(--muted); }
 .badge.cov-badge-covered { background: var(--add); color: var(--add-ink); }
+
+/* Rule impact view (규칙 영향): same palette as Preview chips. */
+.imp-broken { background: var(--conflict); color: var(--conflict-ink); }
+.imp-review { background: var(--held); color: var(--held-ink); }
+.imp-pending { background: var(--in); color: var(--in-ink); }
+.imp-unlinked { background: var(--del); color: var(--del-ink); }
+.imp-ok { background: var(--add); color: var(--add-ink); }
+.imp-deprecated { background: var(--del); color: var(--muted); }
+#rules-impact button.cand { margin: 2px 4px 2px 0; font-size: 12px; padding: 2px 8px; }
+#rules-pending td.before { text-decoration: line-through; color: var(--muted); }
