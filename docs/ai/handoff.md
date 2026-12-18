@@ -1,5 +1,19 @@
 # 인수인계
 
+## 2026-12-18 Codex — REQ-0017 DB 정의 자동 보완 기획
+
+- 목표: PostgreSQL 컬럼 정의를 TC 테스트데이터 필드명과 연결하는 기획. [REQ-0017](tasks/REQ-0017/README.md), [세션](tasks/REQ-0017/sessions/2026-12-18_092202_UTC_codex_21e285b3.md), [초안](tasks/REQ-0017/design.md).
+- 진행 상태: 사용자 요청으로 기획 보관 완료·구현 보류. DB 접속 구현이 과하다는 판단에 따라 문서만 커밋한다.
+- 기준 브랜치·커밋: main `b4b31ad2dd94aaab2d46a1d21a3b1a26ca4d7a14`.
+- 결정 사항: DEC-0001·DEC-0002. PostgreSQL 대상, 기재한 필드만 보완. 기획만 보관하며 구현은 보류한다.
+- 완료한 변경: 기획 초안·REQ/세션·결정 기록. 제품 코드·실제 TC·DB 변경 없음.
+- 미커밋 파일·사용자 기존 변경: 이번 문서 변경 외 기존 REQ-0015/0016 코드·문서·REQ-0014 세션·data/snapshots·verification 등 보존. 커밋·푸시 없음. 아래 REQ-0016 커밋/푸시는 예정 기록이며 현재 변경이 작업 트리에 남아 있음.
+- 검증 명령·결과: req-help/list/new·--plain 성공, CodeGraph 현 소스·PostgreSQL 공식 문서 확인. diff --check 진단 없음. handoff-check는 세션 후속 결과 참조.
+- 미검증 항목·제약: 문서 기획으로 verify·보안/제품 검사 미실행. DB 접속·보완·시트 반영 미구현/미검증. 실제 서버 버전 미확인.
+- 시도했지만 안 된 것: 기본 인코딩 한글 깨짐·Python stdin 한글 치환 실패는 UTF-8 읽기·apply_patch로 전환. Git 전역 ignore 접근 경고에도 상태/HEAD 조회 성공.
+- 남은 작업: REQ-0017 기획 문서만 분리 커밋. 푸시 요청 없음.
+- 다음 시작점: 향후 명시적인 재개 요청이 있을 때 초안의 미정 항목을 논의한다.
+
 ## 2026-12-13 Claude — REQ-0013 커밋·푸시, REQ-0014 수정안 검토·적용 완료
 
 - 활성 작업·세션: [REQ-0014](tasks/REQ-0014/README.md) 완료, 세션 [2026-12-12_213638_UTC_claude_de40a73b](tasks/REQ-0014/sessions/2026-12-12_213638_UTC_claude_de40a73b.md). 다음 후보는 REQ-0015(LLM 호출 여부 논의, 아직 기록 없음).
