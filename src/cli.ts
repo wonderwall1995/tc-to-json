@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { executionColumnsOf, loadConfig, rulesTarget, selectSources, sourceLabel, type Config, type Source } from "./config.ts";
@@ -27,6 +27,7 @@ import { checkDeclaration, coverage, readNotApplicable, setNotApplicable } from 
 import { conflictText, diagnose, summarize, type Health } from "./health.ts";
 import { expand, type Fragments } from "./fragments.ts";
 import { isDeprecated, parseContext, requirementsOf } from "./context.ts";
+import { buildPacket, parseDraftAnswers, scoreDrafts, VERDICT_LABEL, type DraftScore } from "./drafting.ts";
 import { anchorDrafts, approve, blockers, KIND_LABEL, ProposalStore, reject, type Proposal } from "./proposals.ts";
 import { applyRestore, changedFields, HistoryStore, planRestore, type RestorePlan, type Revision } from "./history.ts";
 import { applyInit, planInit, planRename, planSetHeader } from "./init.ts";
@@ -72,6 +73,9 @@ const USAGE = `사용법: node src/cli.ts <명령> [--config tc-to-json.config.j
   proposals [--all]        열린 수정안과 지금 적용 가능한지(--all: 적용·거절된 것도)
   approve <수정안 ID> [--apply] [--by 이름]  통째 승인 = 로컬 JSON에 반영(규칙 검토 버전도 갱신). 수정안 이후 TC·규칙이 바뀌었으면 거부
   reject <수정안 ID> [--reason 메모] [--by 이름]  거절(JSON은 그대로)
+  draft-context [--all] [--min 0.3] [--out 파일]  초안 작성 묶음(JSON): 다시 볼 TC·분류 대기·바뀐 규칙의 키워드 후보 TC
+                           (--all: 살아 있는 TC 전부)와 바뀐 규칙의 변경 전후, 초안 형식. 맥락·실행 값 열은 빼고 내보냄. LLM을 부르지 않음
+  proposals-eval <정답표.json> <초안.json>  초안을 정답표 accept(필드별 포함·제외 문구)로 채점: 맞음·틀린 수정·놓침·판단 보류·불필요한 변경
 
   --source <key>           sources 중 하나만 대상으로(set-header·rename-column은 source가 여럿이면 필수)
   --by <이름>              검토자 이름(기본: 설정 파일 폴더의 Git user.name)`;
@@ -139,6 +143,7 @@ async function main(): Promise<number> {
       by: { type: "string" },
       rule: { type: "string" },
       min: { type: "string" },
+      out: { type: "string" },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -438,6 +443,37 @@ async function main(): Promise<number> {
     if (!values.apply) return preview();
     const done = await approve(ctx, p, by);
     console.log(`승인·반영: ${done.proposal.id} → JSON ${p.tc}. 시트에는 다음 sync --apply가 반영합니다.`);
+    return 0;
+  }
+
+  if (cmd === "draft-context" || cmd === "proposals-eval") {
+    const src = oneSource(cfg, sourceKey);
+    const { records, issues } = await new JsonStore(src.dataDir).readAll();
+    issues.forEach((i) => console.error(`주의 JSON[${sourceLabel(src)}]: ${i}`));
+    if (cmd === "draft-context") {
+      const min = values.min === undefined ? undefined : Number(values.min);
+      if (min !== undefined && !(min >= 0 && min <= 1)) throw new Error(`--min ${values.min as string}: 0~1 사이 수`);
+      const packet = buildPacket(cfg, await requireRules(cfg), [...records].map(([name, fields]) => ({ name, fields })), { all: values.all as boolean, min });
+      const text = JSON.stringify(packet, null, 2) + "\n";
+      const summary = `묶음: TC ${packet.tcs.length}개 · 규칙 ${packet.rules.length}개 · ${Buffer.byteLength(text)}바이트 (맥락·실행 값 열 제외)`;
+      if (values.out === undefined) {
+        process.stdout.write(text);
+        console.error(summary);
+        return 0;
+      }
+      await writeFile(values.out as string, text, { encoding: "utf8", flag: "wx" }).catch((e: NodeJS.ErrnoException) => {
+        throw new Error(e.code === "EEXIST" ? `${values.out as string}: 이미 있음(덮어쓰지 않음)` : e.message);
+      });
+      console.log(`${summary} → ${values.out as string}`);
+      return 0;
+    }
+    const [answersPath, draftPath] = rest;
+    if (!answersPath || !draftPath) {
+      console.log(USAGE);
+      return 1;
+    }
+    const answers = parseDraftAnswers(parseJson(await readFile(answersPath, "utf8")));
+    printDraftScore(scoreDrafts(answers, parseJson(await readFile(draftPath, "utf8")), records));
     return 0;
   }
 
@@ -779,6 +815,18 @@ function printEvaluation(e: ReturnType<typeof evaluate>): void {
   for (const w of e.wrongLinks) console.log(`  정답표에 없는 연결 ${w.tc} → ${w.rule}`);
   for (const m of e.missingLinks) console.log(`  빠진 연결 ${m.tc} → ${m.rule}`);
   console.log("한계: 합성 표본과 정답표를 같은 작성자(Claude)가 만들었으므로 자기 채점이다. 실제 TC·규칙에서의 성능을 뜻하지 않는다.");
+}
+
+function printDraftScore(s: DraftScore): void {
+  const n = (v: keyof typeof VERDICT_LABEL) => s.verdicts.filter((x) => x.verdict === v).length;
+  const pct = (a: number, b: number) => (b === 0 ? "-" : `${Math.round((a / b) * 100)}%`);
+  console.log(`정답 영향 TC ${s.truth}개 · 맞음 ${n("correct")} (${pct(n("correct"), s.truth)}) · 틀린 수정 ${n("wrong")} · 놓침 ${n("missed")} · 판단 보류 ${n("undecided")} · 초안 없음 ${n("absent")}${n("unchecked") ? ` · 기준 없음 ${n("unchecked")}` : ""}`);
+  console.log(`불필요한 변경 ${s.unneeded.length} · 추가 제안 ${s.added.length} · 읽지 못한 초안 ${s.invalid.length}`);
+  for (const v of s.verdicts) if (v.verdict !== "correct") console.log(`  ${VERDICT_LABEL[v.verdict]} ${v.tc}${v.why ? `: ${v.why}` : ""}`);
+  for (const u of s.unneeded) console.log(`  불필요한 변경 ${u.tc}: ${u.kind === "deprecate" ? "폐기" : u.fields.join(", ")} (정답표상 바꿀 필요 없음)`);
+  for (const a of s.added) console.log(`  추가 제안 ${a}: 정답표 밖, 사람이 확인`);
+  for (const i of s.invalid) console.log(`  초안 #${i.index + 1}: ${i.why}`);
+  console.log("한계: 문구 포함·제외 검사라 의미가 같아도 표현이 다르면 틀림, 표현이 같아도 의미가 다르면 맞음이 될 수 있다. 정답표 작성자와 초안 작성자가 같으면 자기 채점이다.");
 }
 
 /** History of an ID in the selected sources. Accepts <key>/<ID>. */

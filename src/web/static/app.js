@@ -2,6 +2,8 @@
 import { mountHelp } from "/help.js";
 
 const TOKEN = document.querySelector('meta[name="tc2j-token"]').content;
+const workOrigins = new Map(); // Current browser session only; never claim an import replaces the whole Suite.
+let cellEdit = null;
 
 const S = {
   state: null,
@@ -9,6 +11,8 @@ const S = {
   tcs: [],
   issues: [],
   selected: null,
+  selectedColumn: null,
+  selectedCell: null,
   tab: "json",
   preview: new Map(), // source index -> preview response
   stale: new Set(), // source indexes whose preview no longer matches local JSON
@@ -20,7 +24,7 @@ const S = {
 
 // TestCase Health (src/health.ts): state of the TC itself, not the product's Pass/Fail.
 const HEALTH_ORDER = ["DEPRECATED", "BROKEN", "CONFLICTED", "STALE", "UNVERIFIED", "VALID"];
-const HEALTH_LABEL = { DEPRECATED: "폐기", BROKEN: "깨짐", CONFLICTED: "충돌", STALE: "재검토", UNVERIFIED: "근거 부족", VALID: "정상" };
+const HEALTH_LABEL = { DEPRECATED: "폐기", BROKEN: "깨짐", CONFLICTED: "충돌", STALE: "재검토", UNVERIFIED: "확인 전", VALID: "문제 없음" };
 function healthBadge(health) {
   if (!health) return null;
   return h("span", { class: `hl hl-${health.state}`, title: health.reasons.map((r) => `[${r.state}] ${r.detail}`).join("\n") || "진단 사유 없음" }, `${health.state} · ${HEALTH_LABEL[health.state]}`);
@@ -45,13 +49,27 @@ function fill(el, ...kids) {
   el.replaceChildren(...kids.flat(Infinity).filter((k) => k !== undefined && k !== null && k !== false));
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, confirmation) {
   const res = await fetch(`/api${path}`, {
     method,
-    headers: { "x-tc2j-token": TOKEN, ...(body ? { "content-type": "application/json" } : {}) },
+    headers: { "x-tc2j-token": TOKEN, ...(body ? { "content-type": "application/json" } : {}), ...(confirmation ? { "x-tc2j-protected-confirm": confirmation } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({ error: `응답을 읽지 못함 (${res.status})` }));
+  if (res.status === 428 && data.protectedConfirmation && !confirmation) {
+    const accepted = await new Promise((resolve) => {
+      const close = openModal({ id: "protected-save", title: "보호 시트 JSON 저장 확인", body: h("p", {}, "수정은 가능하지만 권장하지 않습니다. 저장할까요?"),
+        actions: [{ label: "취소", run: () => { resolve(false); } }, { label: "이번 수정 저장", kind: "danger", run: () => { resolve(true); } }] });
+      const wrapped = () => { resolve(false); close(); };
+      MODAL.close = wrapped;
+      // Closing through the dialog's X or backdrop must also settle the pending save.
+      const dialog = document.querySelector('[data-ui-id="modal.protected-save"]');
+      const observer = new MutationObserver(() => { if (!dialog.isConnected) { resolve(false); observer.disconnect(); } });
+      observer.observe($("modal-root"), { childList: true });
+    });
+    if (!accepted) throw new Error("보호 시트 JSON 저장을 취소했습니다.");
+    return api(method, path, body, data.protectedConfirmation);
+  }
   if (!res.ok) throw new Error(data.error ?? `오류 ${res.status}`);
   return data;
 }
@@ -91,6 +109,7 @@ function markStale() {
 const VIEW_NAMES = { rows: "행", health: "Health", preview: "Preview", coverage: "Coverage", rules: "규칙 영향", proposals: "수정안", sources: "Suite·시트" };
 
 function showView(name) {
+  if (cellEdit) return;
   S.view = name;
   for (const b of document.querySelectorAll("#views button")) b.classList.toggle("on", b.dataset.view === name);
   for (const v of document.querySelectorAll(".view")) v.classList.toggle("on", v.id === `view-${name}`);
@@ -106,6 +125,7 @@ function showView(name) {
 // ---------- view header (between app.header and the view) ----------
 // Title of the current view and Suite on the left, controls for that view on the right.
 function renderViewHeader() {
+  $("rows-toolbar").hidden = S.view !== "rows";
   $("view-name").textContent = VIEW_NAMES[S.view] ?? S.view;
   const s = S.state?.sources[S.source];
   $("view-suite").textContent = s && S.view !== "sources" ? ` · Suite ${s.label}` : "";
@@ -117,7 +137,7 @@ function renderViewHeader() {
       "data-ui-id": "view.header.columns",
       title: "이 Suite에서 표에 보일 열을 고릅니다. 대시보드 표시만 바뀌고 JSON·시트는 그대로입니다.",
       onclick: (e) => openColumnsMenu(e.currentTarget),
-    }, hidden.length ? `열 표시 · 숨김 ${hidden.length}` : "열 표시") : null,
+    }, `열/행 표시${hidden.length || hiddenTargets("rows").length ? ` · 숨김 ${hidden.length}열/${hiddenTargets("rows").length}행` : ""}`) : null,
   );
 }
 
@@ -125,40 +145,68 @@ function renderViewHeader() {
 function hiddenColumns() {
   if (!S.state) return [];
   const cols = columnsFor(S.tcs);
-  return S.display.hiddenColumns.filter((c) => cols.includes(c));
+  return hiddenTargets("columns").filter((c) => cols.includes(c));
 }
 
-function openColumnsMenu(anchor) {
-  if (closeMenu()) return;
-  const cols = columnsFor(S.tcs);
-  const hidden = new Set(S.display.hiddenColumns);
-  const filled = (c) => S.tcs.filter((tc) => (tc.fields[c] ?? "").trim() !== "").length;
-  const menu = h("div", { class: "ctx-menu col-menu", role: "menu", "data-ui-id": "view.header.columns.menu" },
-    h("div", { class: "col-menu-head muted" }, "표에 보일 열 (이 Suite만)"),
-    cols.map((c) => {
-      const isId = c === S.state.idColumn;
-      const n = filled(c);
-      return h("label", { class: "col-item", "data-ui-instance": c, title: isId ? "ID 열은 숨길 수 없습니다" : "" },
-        h("input", { type: "checkbox", checked: !hidden.has(c), disabled: isId, onchange: (e) => {
-          const show = e.target.checked;
-          e.target.checked = !show; // the real state comes back from the server
-          closeMenu();
-          if (show) setColumnHidden(c, false);
-          else if (n > 0) confirmHide(c, n);
-          else setColumnHidden(c, true);
-        } }),
-        h("span", { class: "col-name" }, c),
-        h("span", { class: "muted col-fill" }, n ? `값 ${n}` : "빈 열"),
-      );
-    }),
-    hidden.size ? h("button", { type: "button", role: "menuitem", class: "col-all", onclick: () => { closeMenu(); showAllColumns(); } }, "모두 보이기") : null,
-  );
-  $("menu-root").append(menu);
-  const a = anchor.getBoundingClientRect();
-  const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.max(8, Math.min(a.right - r.width, innerWidth - r.width - 8))}px`;
-  menu.style.top = `${Math.min(a.bottom + 4, innerHeight - r.height - 8)}px`;
-  menu.querySelector("input:not(:disabled)")?.focus();
+function hiddenTargets(axis) {
+  return [...new Set([...(axis === "columns" ? S.display.hiddenColumns : S.display.hiddenRows ?? []), ...(S.display.hiddenRanges ?? []).filter((r) => r.axis === axis).flatMap((r) => r.targets)])];
+}
+
+async function openColumnsMenu(preserved) {
+  closeMenu();
+  try {
+    const data = await api("GET", `${src()}/view/ranges`);
+    S.display = data.view;
+    const panel = (axis, label, values) => {
+      const from = h("input", { type: "number", min: 1, max: values.length, value: 1, "aria-label": `${label} 시작` });
+      const to = h("input", { type: "number", min: 1, max: values.length, value: 1, "aria-label": `${label} 끝` });
+      const error = h("p", { class: "warn", role: "alert" });
+      let updating = false;
+      const update = async (method, path, body) => {
+        if (updating) return;
+        updating = true;
+        try {
+          const rows = document.querySelector('[data-ui-id="display.rows"]');
+          const keep = { open: rows?.querySelector("details")?.open, scroll: rows?.scrollTop ?? 0 };
+          S.display = await api(method, path, body); renderRows(); renderViewHeader(); await openColumnsMenu(keep);
+        } catch (e) { error.textContent = e.message; }
+        finally { updating = false; }
+      };
+      if (axis === "columns") {
+        const hidden = new Set(hiddenTargets("columns"));
+        return h("section", { class: "range-panel", "data-ui-id": "display.columns" }, h("h3", {}, "Column"),
+          h("p", { class: "muted" }, "체크한 열을 표시합니다. ID 열은 항상 표시합니다."), error,
+          h("div", { class: "column-checklist" }, values.map((column) => h("label", { class: "col-item", "data-ui-instance": column },
+            h("input", { type: "checkbox", checked: !hidden.has(column), disabled: column === S.state.idColumn, onchange: async (e) => {
+              const input = e.target, hide = !input.checked;
+              input.disabled = true;
+              try {
+                S.display = await api("POST", `${src()}/view/hidden`, { column, hidden: hide });
+                renderRows(); renderViewHeader(); error.textContent = "";
+              } catch (e) { error.textContent = e.message; }
+              finally { input.checked = !hiddenTargets("columns").includes(column); input.disabled = column === S.state.idColumn; }
+            } }),
+            h("span", { class: "col-name", title: column }, column)))));
+      }
+      const manual = axis === "columns" ? S.display.hiddenColumns : S.display.hiddenRows ?? [];
+      return h("section", { class: "range-panel", "data-ui-id": `display.${axis}` }, h("h3", {}, label),
+        h("div", { class: "toolbar" }, from, "~", to),
+        h("button", { disabled: !values.length, onclick: () => update("POST", `${src()}/view/ranges`, { axis, from: Number(from.value), to: Number(to.value), layoutId: data.layoutId }) }, "숨김 범위 등록"),
+        error, h("p", { class: "muted" }, "전체 목록의 1부터 시작하는 번호입니다. 등록한 이름·ID를 고정하며 원본은 유지합니다. ID 열은 숨길 수 없습니다."),
+        h("div", { class: "range-records" }, (S.display.hiddenRanges ?? []).filter((r) => r.axis === axis).map((r) => h("div", { class: "range-record", "data-ui-instance": r.id },
+          h("span", { title: r.targets.join(", ") }, `${r.from} ~ ${r.to}행 숨김 · ${r.targets.length}개`),
+          h("button", { onclick: () => update("DELETE", `${src()}/view/ranges/${enc(r.id)}`) }, "등록 해제")))),
+        manual.length ? h("div", { class: "manual-hidden" }, h("h3", {}, "개별 숨김"), manual.map((name) => h("div", { class: "range-record" }, h("span", {}, name),
+          h("button", { onclick: () => update("POST", `${src()}/view/${axis === "columns" ? "hidden" : "rows"}`, { ...(axis === "columns" ? { column: name } : { id: name }), hidden: false }) }, "다시 표시")))) : null,
+        h("details", {}, h("summary", {}, `번호 목록 · ${values.length}개`), h("pre", { class: "code range-number-list", tabindex: 0, "aria-label": "행 번호 목록" }, values.map((v, i) => `${i + 1}. ${v}`).join("\n"))));
+    };
+    openModal({ id: "display", title: "열/행 표시", body: h("div", { class: "display-split" }, panel("columns", "Column", data.columns), panel("rows", "Row", data.rows)), actions: [{ label: "닫기" }] });
+    if (preserved) {
+      const rows = document.querySelector('[data-ui-id="display.rows"]');
+      rows.querySelector("details").open = Boolean(preserved.open);
+      rows.scrollTop = preserved.scroll;
+    }
+  } catch (e) { say(e.message, "err"); }
 }
 
 function confirmHide(column, n) {
@@ -529,7 +577,7 @@ async function loadState() {
 }
 
 // ---------- tool widget (bottom center) ----------
-// Icon-only buttons. Add a tool by adding an entry: id (UI ID suffix), label (tooltip + aria-label),
+// Equal-size buttons. Add a tool with id (UI ID suffix), label (tooltip + aria-label),
 // icon (SVG path data, 24x24 stroke), run, and optional enabled(). "sep" inserts a divider.
 const ICONS = {
   chevronLeft: ["M15 18l-6-6 6-6"],
@@ -540,14 +588,15 @@ const TOOLS = [
     id: "source-prev",
     label: () => `이전 Suite${S.source > 0 ? `: ${S.state.sources[S.source - 1].label}` : " 없음"}`,
     icon: "chevronLeft",
-    enabled: () => S.source > 0,
+    enabled: () => !addingRow && S.source > 0,
     run: () => switchSource(S.source - 1),
   },
+  { id: "row-add", label: "빈 행 하나 추가", text: "R+", enabled: () => !addingRow && !cellEdit && S.state.sources[S.source]?.protection?.protected !== null, run: addSingleRow },
   {
     id: "source-next",
     label: () => `다음 Suite${S.source < S.state.sources.length - 1 ? `: ${S.state.sources[S.source + 1].label}` : " 없음"}`,
     icon: "chevronRight",
-    enabled: () => S.source < S.state.sources.length - 1,
+    enabled: () => !addingRow && S.source < S.state.sources.length - 1,
     run: () => switchSource(S.source + 1),
   },
 ];
@@ -577,12 +626,18 @@ function renderTools() {
       "data-ui-id": `tools.${t.id}`,
       disabled: t.enabled ? !t.enabled() : false,
       onclick: () => t.run(),
-    }, svgIcon(t.icon));
+    }, t.text ?? svgIcon(t.icon));
   }));
 }
 
 // Sidebar tab list: one button per registered source, the current one highlighted.
 function renderSourceList() {
+  fill($("sheet-tabs"), ...S.state.sources.map((s) => h("button", {
+    type: "button", role: "tab", "aria-selected": String(s.index === S.source),
+    class: `${s.index === S.source ? "on" : ""} ${s.protection?.protected === true ? "protected" : s.protection?.protected === null ? "protection-unknown" : ""}`, "data-ui-id": "footer.sheets.item",
+    "data-ui-instance": s.key || s.sheet, title: `Suite ${s.label} · 시트 탭 ${s.sheet}${s.protection?.protected ? " · 보호 시트: 시트 반영 차단, JSON 저장마다 확인" : s.protection?.protected === null ? " · 보호 확인 실패: 수정 차단" : ""}`,
+    onclick: () => { if (s.index !== S.source) switchSource(s.index); },
+  }, `${s.protection?.protected ? "보호 · " : s.protection?.protected === null ? "확인 불가 · " : ""}${s.sheet}`)));
   fill($("source-list"), ...S.state.sources.map((s) =>
     h("li", { "data-ui-instance": s.key || s.sheet }, h("button", {
       class: s.index === S.source ? "on" : "",
@@ -617,15 +672,21 @@ async function loadTcs() {
 
 // ---------- rows ----------
 function renderRows() {
+  if (cellEdit) return;
   const q = $("filter").value.trim().toLowerCase();
   // Search still looks in hidden columns: hiding is display only.
-  const tcs = S.tcs.filter((tc) => !q || tc.id.toLowerCase().includes(q) || Object.values(tc.fields).some((v) => v.toLowerCase().includes(q)));
-  const hidden = new Set(S.display.hiddenColumns);
+  const hiddenRows = new Set(hiddenTargets("rows"));
+  const tcs = S.tcs.filter((tc) => !hiddenRows.has(tc.id) && (!q || tc.id.toLowerCase().includes(q) || Object.values(tc.fields).some((v) => v.toLowerCase().includes(q))));
+  const hidden = new Set(hiddenTargets("columns"));
   const cols = columnsFor(S.tcs).filter((c) => !hidden.has(c));
   const exec = new Set(S.state.executionColumns);
   $("row-count").textContent = `${tcs.length} / ${S.tcs.length}개`;
   fill($("rows"),
-    h("thead", {}, h("tr", {}, h("th", { title: "TC 정의의 Revision 번호. 적용(sync) 때 정의 필드가 바뀌면 r1, r2…로 오릅니다. '-'는 아직 이력 없음." }, "Rev"), cols.map((c) => h("th", { class: exec.has(c) ? "exec" : "" }, c)))),
+    h("thead", {}, h("tr", {}, h("th", { title: "TC 정의의 Revision 번호" }, "Rev"), cols.map((c) => h("th", {
+      class: `${exec.has(c) ? "exec" : ""} ${S.selectedColumn === c ? "column-selected" : ""}`, "data-column": c,
+      onclick: () => showColumn(c), ondblclick: (e) => { e.stopPropagation(); renameColumnInput(e.currentTarget, c); },
+      oncontextmenu: (e) => { e.preventDefault(); showColumn(c); columnMenu(e, c); },
+    }, c)))),
     h(
       "tbody",
       {},
@@ -634,7 +695,13 @@ function renderRows() {
           "tr",
           { class: tc.id === S.selected ? "sel" : "", "data-ui-instance": tc.id, onclick: () => select(tc.id), oncontextmenu: (e) => openRowMenu(e, tc.id) },
           h("td", { class: "muted" }, tc.revision ? `r${tc.revision.rev}` : "-"),
-          cols.map((c) => h("td", { title: tc.fields[c] ?? "" }, tc.fields[c] ?? "")),
+          cols.map((c) => h("td", {
+            class: S.selectedCell?.id === tc.id && S.selectedCell.column === c ? "selected-cell" : "",
+            "data-column": c,
+            title: tc.fields[c] ?? "",
+            onclick: () => markSelectedCell(tc.id, c),
+            ondblclick: (e) => { e.stopPropagation(); if (c !== S.state.idColumn) editCell(tc, c); },
+          }, tc.fields[c] ?? "")),
         ),
       ),
     ),
@@ -646,22 +713,121 @@ function renderRows() {
 
 function deselect() {
   S.selected = null;
+  S.selectedColumn = null;
+  S.selectedCell = null;
   renderRows();
   if (S.view === "health") renderHealth();
   renderDetail();
 }
 
 function select(id, tab) {
+  if (cellEdit) return;
+  if (S.selectedCell?.id !== id) markSelectedCell(null, null);
+  S.selectedColumn = null;
+  const unchanged = S.selected === id && (!tab || S.tab === tab);
   S.selected = id;
   if (tab) S.tab = tab;
-  renderRows();
+  // Keep the clicked cell mounted so the browser can dispatch its second click/dblclick.
+  for (const row of $("rows").querySelectorAll("tbody tr")) row.classList.toggle("sel", row.dataset.uiInstance === id);
   if (S.view === "health") renderHealth();
+  if (!unchanged) renderDetail();
+}
+
+function markSelectedCell(id, column) {
+  if (cellEdit) return;
+  S.selectedCell = id ? { id, column } : null;
+  for (const td of $("rows").querySelectorAll("tbody td[data-column]")) {
+    td.classList.toggle("selected-cell", td.closest("tr").dataset.uiInstance === id && td.dataset.column === column);
+  }
+}
+
+function editCell(tc, column) {
+  if (cellEdit || addingRow || column === S.state.idColumn) return;
+  if (S.state.sources[S.source]?.protection?.protected === null) { say("보호 상태를 확인하지 못해 수정할 수 없습니다.", "err"); return; }
+  const cell = [...$("rows").querySelectorAll("tbody tr")].find((row) => row.dataset.uiInstance === tc.id)
+    ?.querySelectorAll("td");
+  const target = cell && [...cell].find((td) => td.dataset.column === column);
+  if (!target) return;
+  markSelectedCell(tc.id, column);
+  const sourcePath = src();
+  let saving = false;
+  const initialHeight = target.clientHeight;
+  const value = h("textarea", { rows: 1, class: "cell-editor", "aria-label": `${tc.id} · ${column}`, "data-ui-id": "rows.cell.value",
+    onclick: (e) => e.stopPropagation(), ondblclick: (e) => e.stopPropagation() });
+  value.value = tc.fields[column] ?? "";
+  S.selected = null;
+  S.selectedColumn = null;
   renderDetail();
+  for (const row of $("rows").querySelectorAll("tbody tr")) row.classList.remove("sel");
+  const cancel = () => {
+    if (saving) return;
+    cellEdit = null;
+    renderRows();
+    say("셀 편집 취소");
+  };
+  const editing = { tc: tc.id, column, cancel };
+  cellEdit = editing;
+  const save = async (direction = 0) => {
+      if (saving) return;
+      const cells = [...$("rows").querySelectorAll("tbody td[data-column]")].filter((td) => td.dataset.column !== S.state.idColumn);
+      const next = direction ? cells[cells.indexOf(target) + direction] : undefined;
+      const nextId = next?.closest("tr")?.dataset.uiInstance;
+      const nextColumn = next?.dataset.column;
+      saving = true;
+      value.disabled = true;
+      // Read the latest row so editing one cell cannot overwrite other recently changed fields.
+      try {
+        const data = await api("GET", `${sourcePath}/tcs`);
+        const current = data.tcs.find((t) => t.id === tc.id);
+        if (!current) throw new Error("TC가 없어졌습니다. 다시 불러오세요.");
+        if ((current.fields[column] ?? "") !== (tc.fields[column] ?? "")) throw new Error("편집 중 셀 내용이 바뀌었습니다. 취소 후 다시 확인하세요.");
+        if (value.value !== (tc.fields[column] ?? "")) {
+          await api("PUT", `${sourcePath}/tcs/${enc(tc.id)}`, { fields: { ...current.fields, [column]: value.value } });
+          markStale();
+          cellEdit = null;
+          await loadTcs();
+        } else {
+          cellEdit = null;
+          renderRows();
+        }
+        say(`${tc.id} · ${column} 수정 완료`, "ok");
+        if (nextId && nextColumn) {
+          const nextTc = S.tcs.find((t) => t.id === nextId);
+          if (nextTc) editCell(nextTc, nextColumn);
+        }
+      } catch (e) {
+        say(`셀 수정 실패: ${e.message}`, "err");
+        if (target.isConnected) { cellEdit = editing; value.focus(); }
+      } finally {
+        saving = false;
+        value.disabled = false;
+        if (cellEdit === editing && value.isConnected) value.focus();
+      }
+  };
+  value.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape") { e.preventDefault(); cancel(); }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); }
+    if (e.key === "Tab") { e.preventDefault(); save(e.shiftKey ? -1 : 1); }
+  });
+  target.classList.add("cell-editing");
+  fill(target, value);
+  const resize = () => {
+    value.style.height = "auto";
+    value.style.height = `${Math.max(initialHeight, value.scrollHeight)}px`;
+  };
+  value.addEventListener("input", resize);
+  resize();
+  say("Enter 반영 · Shift+Enter 줄바꿈 · Tab/Shift+Tab 반영 후 다음/이전 셀 · Esc/바깥 클릭 취소");
+  value.focus();
+  value.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 // ---------- detail ----------
 function renderDetail() {
   const box = $("detail");
+  if (S.selectedColumn) return;
   if (S.selected) box.setAttribute("data-ui-instance", S.selected);
   else box.removeAttribute("data-ui-instance");
   const tc = S.tcs.find((t) => t.id === S.selected);
@@ -680,7 +846,7 @@ function renderDetail() {
       h("button", { type: "button", class: "detail-close", title: "닫기 (Esc)", "aria-label": "상세 닫기", "data-ui-id": "detail.close", onclick: deselect }, "×")),
     tc.health ? h("div", { class: "health-box", "data-ui-id": "detail.health" },
       h("div", {}, healthBadge(tc.health), h("span", { class: "muted" }, " TC 품질 상태 (제품 Pass/Fail과 별개)")),
-      tc.health.reasons.length ? h("ul", { class: "issues" }, tc.health.reasons.map((r) => h("li", {}, h("b", {}, r.state), ` ${r.detail}`))) : null,
+      tc.health.reasons.length ? h("ul", { class: "health-reasons" }, tc.health.reasons.map((r) => h("li", { class: r.state === "UNVERIFIED" ? "muted" : r.state === "BROKEN" || r.state === "CONFLICTED" ? "health-reason-error" : "warn" }, h("b", {}, r.state === "UNVERIFIED" ? "참고" : r.state), ` ${r.detail}`))) : null,
       S.health && !S.health.sheetRead ? h("div", { class: "muted" }, "충돌 여부는 Preview(시트 읽기) 후에 판정합니다.") : null) : null,
     h("div", { class: "tabs" }, tabs.map(([k, label]) => h("button", { class: S.tab === k ? "on" : "", "data-ui-id": `detail.tab.${k}`, onclick: () => { S.tab = k; renderDetail(); } }, label))),
     body,
@@ -738,10 +904,9 @@ function renderEditor(body, tc) {
     markStale();
     await loadTcs();
   }) }, "JSON에 저장");
-  const del = h("button", { type: "button", class: "danger", onclick: () => confirmDelete(tc.id) }, "JSON 삭제");
   body.append(
     h("p", { class: "muted" }, "저장은 로컬 JSON만 바꿉니다. 시트에는 Preview → 적용으로 나갑니다."),
-    h("div", { class: "toolbar" }, save, toggle, del),
+    h("div", { class: "toolbar" }, save, toggle),
     form,
     raw,
   );
@@ -776,7 +941,7 @@ async function renderHistory(body, tc) {
       ),
     );
   }
-  out.append(h("p", { class: "muted" }, `실행 값 열(${data.executionColumns.join(", ") || "없음"})은 Revision을 올리지 않고 복원해도 지금 값이 유지됩니다.`), data.revisions.length ? list : h("p", {}, "아직 이력이 없습니다. 적용(sync)하면 기록됩니다."));
+  out.append(h("p", { class: "muted" }, "이력은 현재 JSON 파일과 분리해 TC ID별로 누적 보관합니다. 적용(sync)·복원 시 기록됩니다."), h("p", { class: "muted" }, `실행 값 열(${data.executionColumns.join(", ") || "없음"})은 Revision을 올리지 않고 복원해도 지금 값이 유지됩니다.`), data.revisions.length ? list : h("p", {}, "아직 이력이 없습니다. 적용(sync)하면 기록됩니다."));
   fill(body, out);
 }
 
@@ -834,7 +999,7 @@ function renderPreview() {
   const confirmInput = h("input", { type: "number", min: 0, class: "confirm-count", placeholder: String(p.deletes.count) });
   const mustConfirmClears = p.clears.needsConfirm;
   const clearInput = h("input", { type: "number", min: 0, class: "confirm-clears", placeholder: String(p.clears.count) });
-  const canApply = () => !stale && p.blockers.length === 0 && !nothing
+  const canApply = () => S.state.sources[S.source]?.protection?.protected !== true && S.state.sources[S.source]?.protection?.protected !== null && !stale && p.blockers.length === 0 && !nothing
     && (!mustConfirm || Number(confirmInput.value) === p.deletes.count)
     && (!mustConfirmClears || Number(clearInput.value) === p.clears.count);
   confirmInput.addEventListener("input", () => { applyBtn.disabled = !canApply(); });
@@ -1008,6 +1173,9 @@ function removeSource(s) {
   });
 }
 async function switchSource(i) {
+  if (cellEdit) return;
+  S.selectedColumn = null;
+  S.selectedCell = null;
   S.source = Number(i);
   S.selected = null;
   renderSourceList();
@@ -1018,6 +1186,13 @@ async function switchSource(i) {
 
 // ---------- wiring ----------
 mountHelp($("help-slot"));
+$("sidebar-toggle").addEventListener("click", () => {
+  const collapsed = $("app").classList.toggle("sidebar-collapsed");
+  $("sidebar-content").hidden = collapsed;
+  $("sidebar-toggle").textContent = collapsed ? ">" : "<";
+  $("sidebar-toggle").setAttribute("aria-expanded", String(!collapsed));
+  $("sidebar-toggle").setAttribute("aria-label", collapsed ? "사이드바 펼치기" : "사이드바 접기");
+});
 $("views").addEventListener("click", (e) => {
   const v = e.target.closest("button")?.dataset.view;
   if (v) showView(v);
@@ -1033,7 +1208,7 @@ for (const id of ["cov-a", "cov-b"]) $(id).addEventListener("change", () => {
   S.cov.cell = null;
   guard("Coverage", loadCoverage);
 });
-$("new-tc").addEventListener("click", newTcModal);
+$("new-tc").addEventListener("click", manageTcs);
 $("import").addEventListener("click", () => $("import-file").click());
 $("import-file").addEventListener("change", (e) => {
   const files = [...e.target.files];
@@ -1044,6 +1219,7 @@ $("export").addEventListener("click", exportModal);
 $("save").addEventListener("click", saveModal);
 $("dirty").addEventListener("click", saveModal);
 document.addEventListener("keydown", (e) => {
+  if (cellEdit && !MODAL.close) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && !document.body.hasAttribute("data-inspecting")) {
     e.preventDefault();
     if (!MODAL.close) saveModal();
@@ -1057,6 +1233,34 @@ document.addEventListener("keydown", (e) => {
 // The columns button toggles its own menu, so a press on it must not close the menu first.
 window.addEventListener("pointerdown", (e) => { if (!e.target.closest?.(".ctx-menu, #columns-btn")) closeMenu(); });
 window.addEventListener("blur", () => closeMenu());
+let detailPointerGesture = false;
+document.addEventListener("pointerdown", (e) => {
+  detailPointerGesture = e.composedPath().includes($("detail-wrap"));
+}, true);
+document.addEventListener("pointerup", (e) => {
+  detailPointerGesture ||= e.composedPath().includes($("detail-wrap"));
+}, true);
+window.addEventListener("pointercancel", () => { detailPointerGesture = false; }, true);
+window.addEventListener("blur", () => { detailPointerGesture = false; });
+document.addEventListener("click", (e) => {
+  const touchedDetail = detailPointerGesture;
+  detailPointerGesture = false;
+  if ((!S.selected && !S.selectedColumn) || document.body.hasAttribute("data-inspecting")) return;
+  // Text selection can end outside the panel and retarget click to a common ancestor.
+  if (touchedDetail && e.detail > 0) return;
+  // A tab can replace its own DOM before this listener runs. Preserve the original click origin.
+  if (e.composedPath().includes($("detail-wrap"))) return;
+  if (e.target.closest("#detail-wrap, #rows tbody tr, #rows thead th, #health-table tbody tr, #modal-root, #menu-root, [data-dev-inspector]")) return;
+  deselect();
+});
+// An outside click cancels this draft; that click must not also open a TC sidebar.
+document.addEventListener("click", (e) => {
+  if (cellEdit && !e.target.closest(".cell-editor, #modal-root, [data-dev-inspector]")) {
+    cellEdit.cancel();
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
 $("run-preview").addEventListener("click", () => guard("시트 읽고 Preview", async () => {
   const p = await api("POST", `${src()}/preview`);
   S.preview.set(S.source, p);
@@ -1140,11 +1344,16 @@ function closeMenu() {
 }
 
 function openRowMenu(e, id) {
+  if (e.target.closest(".cell-editor")) return; // Keep the native text editing menu.
   e.preventDefault();
+  if (cellEdit) return;
   closeMenu();
+  const column = e.target.closest("td")?.dataset.column;
+  const tc = S.tcs.find((t) => t.id === id);
   const menu = h("div", { class: "ctx-menu", role: "menu", "data-ui-id": "rows.menu", "data-ui-instance": id },
+    h("button", { type: "button", role: "menuitem", "data-ui-id": "rows.menu.edit", disabled: !column || column === S.state.idColumn,
+      onclick: () => { closeMenu(); if (tc) editCell(tc, column); } }, "편집"),
     h("button", { type: "button", role: "menuitem", onclick: () => { closeMenu(); select(id); } }, "열기"),
-    h("button", { type: "button", role: "menuitem", class: "danger", onclick: () => { closeMenu(); confirmDelete(id); } }, "TC 삭제…"),
   );
   $("menu-root").append(menu);
   const r = menu.getBoundingClientRect();
@@ -1153,49 +1362,77 @@ function openRowMenu(e, id) {
   menu.querySelector("button")?.focus();
 }
 
-function confirmDelete(id) {
-  openModal({
-    id: "delete",
-    title: "TC 삭제",
-    body: [
-      h("p", {}, h("strong", {}, id), "의 JSON 파일을 지웁니다."),
-      h("p", { class: "muted" }, "시트 행은 지우지 않습니다. 다음 Preview에 '시트 행 삭제 필요'로 보입니다. 이력이 있으면 이력에서 되돌릴 수 있습니다."),
-    ],
-    actions: [
-      { label: "취소" },
-      { label: "삭제", kind: "danger", run: () => guard(`${id} 삭제`, async () => {
-        await api("DELETE", `${src()}/tcs/${enc(id)}`);
-        if (S.selected === id) S.selected = null;
-        markStale();
-        await loadTcs();
-        await loadState();
-      }) },
-    ],
-  });
+function manageTcs() {
+  openModal({ id: "manage", title: "TC 관리", body: h("div", { class: "tc-manager" },
+    h("p", {}, `Suite ${S.state.sources[S.source].label} · 전체 ${S.tcs.length}행`),
+    h("p", { class: "muted" }, "새 행은 아래 도구의 R+로 하나씩 추가합니다."),
+    h("details", { class: "tc-existing-list" }, h("summary", {}, "행 번호·TC ID 목록"),
+      h("pre", { class: "code tc-id-list", tabindex: 0, "aria-label": "현재 TC 목록" }, S.tcs.map((tc, i) => `${i + 1}. ${tc.id}`).join("\n")))), actions: [{ label: "닫기" }] });
 }
 
-function newTcModal() {
-  const input = h("input", { type: "text", placeholder: "예: signup-003", autocomplete: "off" });
-  const err = h("p", { class: "warn" });
-  const create = async () => {
-    const id = input.value.trim();
-    if (!id) { err.textContent = "ID를 입력하세요."; return false; }
-    if (S.tcs.some((t) => t.id === id)) { err.textContent = `${id}는 이미 있습니다.`; return false; }
-    await guard(`${id} 만들기`, async () => {
-      await api("POST", `${src()}/tcs`, { id, fields: {} });
-      markStale();
-      await loadTcs();
-      await loadState();
-      select(id, "edit");
-    });
-  };
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); create().then((keep) => keep !== false && MODAL.close?.()); } });
-  openModal({
-    id: "new-tc",
-    title: `새 TC · Suite ${S.state.sources[S.source].label}`,
-    body: [h("p", { class: "muted" }, "로컬 JSON에 빈 TC를 만들고 편집을 엽니다. 시트에는 Preview → 적용으로 추가됩니다."), input, err],
-    actions: [{ label: "취소" }, { label: "만들기", kind: "primary", run: create }],
+let addingRow = false;
+async function addSingleRow() {
+  if (addingRow || cellEdit) return;
+  addingRow = true;
+  renderTools();
+  try {
+    const result = await api("POST", `${src()}/rows`, {});
+    $("filter").value = "";
+    markStale();
+    await loadTcs();
+    await loadState();
+    showView("rows");
+    const row = [...$("rows").querySelectorAll("tbody tr")].find((r) => r.dataset.uiInstance === result.id);
+    row?.scrollIntoView({ block: "nearest" });
+    say("빈 행 하나를 추가했습니다.", "ok");
+  } catch (e) { say(e.message, "err"); }
+  finally { addingRow = false; renderTools(); }
+}
+
+async function showColumn(column) {
+  if (cellEdit) return;
+  markSelectedCell(null, null);
+  S.selected = null; S.selectedColumn = column;
+  $("app").classList.add("detail-open");
+  $("detail").setAttribute("data-ui-instance", column);
+  fill($("detail"), h("div", { class: "detail-head" }, h("strong", {}, column), h("button", { onclick: deselect, "aria-label": "상세 닫기" }, "×")), h("p", { class: "muted" }, "공통 컬럼 설정 JSON · 인증정보를 제외한 표시용 정보"));
+  try {
+    const metadata = await api("GET", "/columns");
+    if (S.selectedColumn !== column) return;
+    $("detail").append(h("pre", { class: "code", "data-ui-id": "detail.column.json" }, JSON.stringify({ selectedColumn: column, ...metadata }, null, 2)));
+  } catch (e) { if (S.selectedColumn === column) say(e.message, "err"); }
+  for (const th of $("rows").querySelectorAll("thead th")) th.classList.toggle("column-selected", th.dataset.column === column);
+}
+
+function renameColumnInput(th, from) {
+  if (cellEdit || th.querySelector("input")) return;
+  const input = h("input", { type: "text", value: from, "aria-label": "컬럼 이름" });
+  input.addEventListener("click", (e) => e.stopPropagation());
+  input.addEventListener("dblclick", (e) => e.stopPropagation());
+  input.addEventListener("blur", () => { if (input.isConnected) fill(th, from); });
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation(); if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape") { e.preventDefault(); fill(th, from); }
+    if (e.key !== "Enter") return;
+    e.preventDefault(); const to = input.value.trim(); fill(th, from);
+    if (!to || to === from) return;
+    openModal({ id: "column-rename", title: "컬럼 이름 변경", body: [h("p", {}, "정말 이름을 바꾸겠습니까?"), h("p", {}, `${from} → ${to}`), h("p", { class: "muted" }, "공통 설정과 모든 Suite의 로컬 TC 필드 이름을 바꿉니다. 시트의 열 이름은 별도로 맞춰야 하며, Preview에서 확인 전 적용하지 마세요.")],
+      actions: [{ label: "취소" }, { label: "확인", kind: "primary", run: async () => {
+        try { await api("POST", "/columns", { from, to }); S.selectedColumn = null; S.preview.clear(); S.stale.clear(); await loadState(); await loadTcs(); showColumn(to); }
+        catch (e) { say(e.message, "err"); return false; }
+      } }] });
   });
+  fill(th, input); input.focus(); input.select();
+}
+
+function columnMenu(e, column) {
+  closeMenu();
+  const menu = h("div", { class: "ctx-menu", role: "menu", "data-ui-id": "columns.menu" },
+    h("button", { onclick: () => { closeMenu(); const th = [...$("rows").querySelectorAll("thead th")].find((t) => t.dataset.column === column); if (th) renameColumnInput(th, column); } }, "이름 변경"),
+    h("button", { disabled: column === S.state.idColumn, onclick: () => { closeMenu(); const n = S.tcs.filter((tc) => (tc.fields[column] ?? "").trim()).length; if (n) confirmHide(column, n); else setColumnHidden(column, true); } }, "열 숨기기"));
+  $("menu-root").append(menu);
+  menu.style.left = `${Math.max(8, Math.min(e.clientX, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(e.clientY, innerHeight - menu.offsetHeight - 8))}px`;
 }
 
 // ---------- import (불러오기) ----------
@@ -1245,6 +1482,8 @@ async function importFiles(files) {
       { label: "취소" },
       { label: writes ? `${writes}개 가져오기` : "가져올 것 없음", kind: "primary", disabled: !writes, run: () => guard("불러오기", async () => {
         const r = await api("POST", `${src()}/import`, { records, apply: true, planId: plan.planId });
+        const s = S.state.sources[S.source];
+        workOrigins.set(s.key || s.sheet, `이번 세션에서 가져옴: ${[...new Set(plan.items.filter((x) => x.action === "add" || x.action === "update").map((x) => x.name))].join(", ")} · 기존 TC와 합침`);
         markStale();
         await loadTcs();
         await loadState();
@@ -1359,6 +1598,7 @@ const fmtTime = (iso) => new Date(iso).toLocaleString();
 const diffText = (d) => [d.added && `추가 ${d.added}`, d.removed && `삭제 ${d.removed}`, d.changed && `수정 ${d.changed}`].filter(Boolean).join(" · ");
 
 function renderDirty() {
+  renderWorkOrigin();
   const st = S.snapshot;
   const dirty = Boolean(st?.dirty);
   $("save-dot").hidden = !dirty;
@@ -1367,6 +1607,17 @@ function renderDirty() {
   const text = st.error ? `저장 기록을 읽지 못함` : !st.latest ? "저장 기록 없음" : `저장 안 된 변경 (${diffText(st.diff)})`;
   $("dirty-text").textContent = text;
   $("dirty").title = st.error ? st.error : `마지막 저장 ${st.latest ? fmtTime(st.latest.at) : "없음"} · 눌러서 저장`;
+}
+
+function renderWorkOrigin() {
+  const s = S.state?.sources[S.source];
+  if (!s) return;
+  const files = S.tcs.map((tc) => tc.file);
+  const latest = S.snapshot?.latest;
+  const parts = [`Suite ${s.label}`];
+  if (latest) parts.push(`마지막 저장: ${latest.label || latest.id} (${latest.id}.json)`);
+  $("work-origin").textContent = parts.join(" · ");
+  $("work-origin").title = [...parts, ...files].join("\n");
 }
 
 async function saveModal() {
@@ -1479,6 +1730,8 @@ async function restoreModal(x) {
     ],
     actions: [{ label: "취소", run: () => { saveModal(); return false; } }, { label: n ? `${n}개 되돌리기` : "바꿀 것 없음", kind: "danger", disabled: !n, run: () => guard("되돌리기", async () => {
       const r = await api("POST", `${src()}/snapshots/${x.id}/restore`, { apply: true, planId: plan.planId });
+      const s = S.state.sources[S.source];
+      workOrigins.set(s.key || s.sheet, `이번 세션 복원: ${x.label || x.id} (${x.id}.json)`);
       S.selected = null;
       markStale();
       await loadTcs();

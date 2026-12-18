@@ -17,8 +17,8 @@ import type { Fields } from "../model.ts";
 import { buildPreview } from "../preview.ts";
 import { diffSnapshot, isEmptyDiff, MAX_SNAPSHOTS, SnapshotError, SnapshotStore } from "../snapshot.ts";
 import type { ProviderFor } from "../providers.ts";
-import { JsonStore, parseJson } from "../store.ts";
-import { readView, setHidden } from "../view.ts";
+import { atomicWrite, JsonStore, parseJson } from "../store.ts";
+import { readView, setHidden, setRowHidden, writeRanges, writeRowOrder } from "../view.ts";
 import { applySync, LocalChangedError, MassClearError, MassDeleteError, planSync, readFragments, SheetChangedError, SyncBlockedError, type Plan } from "../sync.ts";
 
 const STATIC_DIR = join(import.meta.dirname, "static");
@@ -42,6 +42,11 @@ const TYPES: Record<string, string> = {
   woff2: "font/woff2",
 };
 const MAX_BODY = 1 << 20;
+const bodyCache = new WeakMap<IncomingMessage, { body: Record<string, unknown>; size: number }>();
+function orderedRowIds(ids: string[], order: string[] = []): string[] {
+  const ranks = new Map(order.map((id, i) => [id, i]));
+  return ids.sort((a, b) => (ranks.get(a) ?? order.length) - (ranks.get(b) ?? order.length));
+}
 /** JSON import sends many TC files at once. */
 const MAX_IMPORT_BODY = 16 << 20;
 const MAX_IMPORT_RECORDS = 5000;
@@ -81,6 +86,22 @@ export interface DashboardOptions {
 export function createDashboard(initial: Config, providerFor: ProviderFor, opts: DashboardOptions = {}): Dashboard {
   const token = randomBytes(24).toString("hex");
   const tokenBytes = Buffer.from(token);
+  const protectionConfirmations = new Map<string, { signature: string; expires: number }>();
+  let rowCreation: Promise<unknown> = Promise.resolve();
+  async function protection(s: Source) {
+    try {
+      const provider = await providerFor(s.spreadsheetId);
+      if (!provider.sheetProtection) {
+        if (cfg.provider.type !== "file") throw new Error("보호 상태 조회 미지원");
+        return { protected: false, warningOnly: false, checkedAt: new Date().toISOString() };
+      }
+      const status = await provider.sheetProtection(s.sheet);
+      if (typeof status.protected !== "boolean") throw new Error("보호 정보 형식 오류");
+      return { ...status, checkedAt: new Date().toISOString() };
+    } catch {
+      return { protected: null, warningOnly: false, checkedAt: new Date().toISOString(), error: "보호 상태를 확인하지 못해 수정을 차단했습니다." };
+    }
+  }
   /** Constant-time compare, so response timing does not leak how much of a guess was right. */
   const tokenMatches = (given: unknown): boolean => {
     if (typeof given !== "string") return false;
@@ -183,7 +204,7 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
       }
-      sources.push({ index, key: src.key, label: sourceLabel(src), sheet: src.sheet, spreadsheetId: src.spreadsheetId ?? null, tcCount: local.records.size, issues: local.issues, syncedAt });
+      sources.push({ index, key: src.key, label: sourceLabel(src), sheet: src.sheet, spreadsheetId: src.spreadsheetId ?? null, tcCount: local.records.size, issues: local.issues, syncedAt, protection: await protection(src) });
     }
     return {
       provider: cfg.provider.type,
@@ -242,6 +263,11 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
     }
     // A broken view.json must not hide the TC list: show everything and say why.
     const view = await readView(src.dataDir).catch((e: Error) => ({ hiddenColumns: [], error: e.message }));
+    const order = "rowOrder" in view ? view.rowOrder : undefined;
+    if (order) {
+      const ranks = new Map(order.map((id, i) => [id, i]));
+      tcs.sort((a, b) => (ranks.get(a.id) ?? order.length) - (ranks.get(b.id) ?? order.length));
+    }
     return { tcs, issues: local.issues, view, health:{ sheetRead: Boolean(held), cedNotes: ced?.notes.length ?? 0 }, snapshot: await snapshotState(src.dataDir, local.records) };
   }
 
@@ -280,6 +306,53 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
     const method = req.method ?? "GET";
     // /api/state
     if (parts.length === 2 && parts[1] === "state" && method === "GET") return state();
+    // Common column metadata is a safe subset, never the credential-bearing raw config.
+    if (parts.length === 2 && parts[1] === "columns" && method === "GET") return { columns: cfg.columns, idColumn: cfg.idColumn, axes: cfg.axes, executionColumns: executionColumnsOf(cfg), contextColumn: cfg.contextColumn ?? null };
+    if (parts.length === 2 && parts[1] === "columns" && method === "POST") {
+      const body = (await readBody(req)) as { from?: unknown; to?: unknown };
+      if (typeof body.from !== "string" || typeof body.to !== "string" || !body.to.trim() || body.to !== body.to.trim() || /[\r\n\t]/.test(body.to)) throw new HttpError(400, "from/to 열 이름이 필요함");
+      const from = body.from, to = body.to;
+      if (from === to) return { ok: true };
+      const raw = await readRawConfig();
+      if (cfg.columns.includes(to)) throw new HttpError(409, "같은 이름의 열이 이미 있음");
+      const nextRaw = { ...raw, idColumn: cfg.idColumn === from ? to : cfg.idColumn, columns: cfg.columns.map((c) => c === from ? to : c), axes: cfg.axes.map((c) => c === from ? to : c), executionColumns: executionColumnsOf(cfg).map((c) => c === from ? to : c), ...(cfg.contextColumn === from ? { contextColumn: to } : {}) };
+      parseConfig(nextRaw, dirname(configPath!));
+      const changes: Array<{ store: JsonStore; id: string; before: Fields; after: Fields }> = [];
+      const views: Array<{ dataDir: string; before: Awaited<ReturnType<typeof readView>> }> = [];
+      let found = cfg.columns.includes(from);
+      for (const s of cfg.sources) {
+        const view = await readView(s.dataDir);
+        if (view.hiddenColumns.includes(from) || view.hiddenRanges?.some((r) => r.axis === "columns" && r.targets.includes(from))) views.push({ dataDir: s.dataDir, before: view });
+        const target = new JsonStore(s.dataDir), local = await target.readAll();
+        if (local.unreadable.length) throw new HttpError(409, "읽지 못한 TC가 있어 열 이름을 변경하지 않음");
+        for (const [id, fields] of local.records) {
+          if (Object.hasOwn(fields, to)) throw new HttpError(409, "TC에 대상 열 이름이 이미 있음");
+          if (Object.hasOwn(fields, from)) {
+            found = true;
+            const after = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k === from ? to : k, v]));
+            changes.push({ store: target, id, before: fields, after });
+          }
+        }
+      }
+      if (!found) throw new HttpError(404, "열 없음");
+      if (!cfg.columns.includes(from)) nextRaw.columns.push(to);
+      const applied: typeof changes = [];
+      const appliedViews: typeof views = [];
+      try {
+        for (const c of changes) { await c.store.write(c.id, c.after); applied.push(c); }
+        for (const v of views) {
+          await atomicWrite(join(v.dataDir, "view.json"), JSON.stringify({ schemaVersion: 1, ...v.before, hiddenColumns: v.before.hiddenColumns.map((c) => c === from ? to : c), ...(v.before.hiddenRanges ? { hiddenRanges: v.before.hiddenRanges.map((r) => r.axis === "columns" ? { ...r, targets: r.targets.map((c) => c === from ? to : c) } : r) } : {}) }, null, 2) + "\n");
+          appliedViews.push(v);
+        }
+        await saveConfig(nextRaw);
+      } catch (e) {
+        for (const v of appliedViews.reverse()) await atomicWrite(join(v.dataDir, "view.json"), JSON.stringify({ schemaVersion: 1, ...v.before }, null, 2) + "\n");
+        for (const c of applied.reverse()) await c.store.write(c.id, c.before);
+        throw e;
+      }
+      plans.clear();
+      return { ok: true, changed: changes.length, note: "모든 Suite의 로컬 TC와 공통 설정 변경. 시트 열 이름은 별도로 맞춰야 함." };
+    }
     // /api/init: preview (no body.apply) or apply the previewed tab/header plan.
     if (parts.length === 2 && parts[1] === "init" && method === "POST") {
       const body = (await readBody(req)) as { apply?: unknown; planId?: unknown };
@@ -468,6 +541,52 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
 
     // Display settings of this Suite (<dataDir>/view.json). Hiding a column changes the dashboard only.
     if (rest.length === 1 && rest[0] === "view" && method === "GET") return readView(src.dataDir);
+    if (rest[0] === "view" && rest[1] === "ranges") {
+      const local = await store.readAll();
+      if (local.unreadable.length) throw new HttpError(409, "읽지 못한 TC가 있어 범위를 등록할 수 없음");
+      const columns = [...new Set([...cfg.columns, ...[...local.records.values()].flatMap((f) => Object.keys(f))])];
+      const rows = orderedRowIds([...local.records.keys()], (await readView(src.dataDir)).rowOrder);
+      const layoutId = createHash("sha256").update(JSON.stringify([columns, rows])).digest("hex");
+      const view = await readView(src.dataDir);
+      if (rest.length === 2 && method === "GET") return { columns, rows, layoutId, view };
+      if (rest.length === 3 && method === "DELETE") return writeRanges(src.dataDir, (view.hiddenRanges ?? []).filter((r) => r.id !== rest[2]));
+      if (rest.length === 2 && method === "POST") {
+        const body = (await readBody(req)) as { axis?: unknown; from?: unknown; to?: unknown; layoutId?: unknown };
+        if (body.axis !== "columns" && body.axis !== "rows") throw new HttpError(400, "axis 필요");
+        const from = Number(body.from), to = Number(body.to), values = body.axis === "columns" ? columns : rows;
+        if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from || to > values.length) throw new HttpError(400, "범위를 확인하세요");
+        if (body.layoutId !== layoutId) throw new HttpError(409, "행/열 순서가 바뀜: 창을 다시 열어 확인하세요");
+        const targets = values.slice(from - 1, to);
+        if (body.axis === "columns" && targets.includes(cfg.idColumn)) throw new HttpError(400, "ID 열은 숨길 수 없습니다");
+        return writeRanges(src.dataDir, [...(view.hiddenRanges ?? []), { id: randomUUID(), axis: body.axis, from, to, targets }]);
+      }
+    }
+    if (rest.length === 2 && rest[0] === "view" && rest[1] === "rows" && method === "POST") {
+      const body = (await readBody(req)) as { id?: unknown; hidden?: unknown };
+      return setRowHidden(src.dataDir, checkId(body.id), body.hidden !== false);
+    }
+    if (rest.length === 1 && rest[0] === "manage" && method === "POST") throw new HttpError(405, "여러 행 추가는 더 이상 제공하지 않습니다. R+를 사용하세요.");
+    if (rest.length === 1 && rest[0] === "rows" && method === "POST") {
+      const body = await readBody(req);
+      if (Object.keys(body).length) throw new HttpError(400, "R+는 한 번에 빈 행 하나만 추가합니다.");
+      const create = async () => {
+        const local = await store.readAll();
+        if (local.unreadable.length) throw new HttpError(409, "읽지 못한 TC가 있어 행을 추가하지 않음");
+        const view = await readView(src.dataDir);
+        const usedIds = new Set([...local.records.keys(), ...(view.rowOrder ?? [])]);
+        let next = 1;
+        let id: string;
+        do { id = `TC-${String(next++).padStart(4, "0")}`; } while (usedIds.has(id) || (await history.read(id)).length > 0);
+        const order = orderedRowIds([...local.records.keys()], view.rowOrder);
+        await store.write(id, { [cfg.idColumn]: id });
+        try { await writeRowOrder(src.dataDir, [...new Set([...(view.rowOrder ?? []), ...order, id])]); }
+        catch (e) { await store.delete(id); throw e; }
+        return { ok: true, id };
+      };
+      const result = rowCreation.then(create);
+      rowCreation = result.catch(() => undefined);
+      return result;
+    }
     // POST /api/sources/:i/view/hidden {column, hidden}
     if (rest.length === 2 && rest[0] === "view" && rest[1] === "hidden" && method === "POST") {
       const body = (await readBody(req)) as { column?: unknown; hidden?: unknown };
@@ -557,10 +676,7 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
         return { ok: true, id };
       }
       if (method === "DELETE") {
-        const local = await store.readAll();
-        if (!local.records.has(id)) throw new HttpError(404, `TC "${id}" 없음`);
-        await store.delete(id);
-        return { ok: true, id, note: "JSON만 지움. 시트 행은 지우지 않으며 다음 Preview에 '시트 행 삭제 필요'로 보임" };
+        throw new HttpError(405, "수동 행 삭제는 현재 제공하지 않습니다.");
       }
     }
     // POST /api/sources/:i/import {records:[{name?, schemaVersion?, id, fields}]}: preview what each record does
@@ -688,6 +804,42 @@ export function createDashboard(initial: Config, providerFor: ProviderFor, opts:
     const origin = req.headers.origin;
     if (origin !== undefined && origin !== `http://${host}`) return send(res, 403, { error: "다른 출처의 요청" });
     try {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+        const sourceIndex = parts[1] === "sources" && /^\d+$/.test(parts[2] ?? "") ? Number(parts[2]) : null;
+        const target = sourceIndex === null ? undefined : cfg.sources[sourceIndex];
+        const globalRename = parts[1] === "columns";
+        const init = parts[1] === "init";
+        const ruleApply = parts[1] === "rules" && parts[2] === "apply";
+        const ruleMutation = parts[1] === "rules" && parts[2] !== "preview";
+        const viewOnly = parts[3] === "view" || parts[3] === "preview";
+        if (req.method === "DELETE" && parts[3] === "tcs" && parts.length === 5) throw new HttpError(405, "수동 행 삭제는 현재 제공하지 않습니다.");
+        if ((target && !viewOnly) || globalRename || init || ruleMutation) {
+          const body = req.method === "DELETE" && !req.headers["content-length"] && !req.headers["transfer-encoding"] ? {} : await readBody(req, parts[3] === "import" ? MAX_IMPORT_BODY : MAX_BODY);
+          if (parts[3] === "manage") throw new HttpError(405, "여러 행 추가는 더 이상 제공하지 않습니다. R+를 사용하세요.");
+          const previewOnly = ((parts[3] === "import" || parts[3] === "manage" || parts.at(-1) === "restore" || init) && body.apply !== true);
+          if (!previewOnly) {
+            const ruleSource = cfg.rules ? { sheet: cfg.rules.sheet, spreadsheetId: cfg.rules.spreadsheetId, key: "rules", dataDir: cfg.rules.dataDir } : undefined;
+            const targets = init ? [...cfg.sources, ...(ruleSource ? [ruleSource] : [])] : globalRename ? cfg.sources : ruleMutation && ruleSource ? [ruleSource] : target ? [target] : [];
+            const statuses = await Promise.all(targets.map(protection));
+            if (statuses.some((s) => s.protected === null)) throw new HttpError(423, "보호 상태를 확인하지 못해 수정할 수 없습니다. 내보내기는 가능합니다.");
+            if (statuses.some((s) => s.protected)) {
+              if (init || ruleApply || parts[3] === "apply") throw new HttpError(423, "보호 시트 반영은 차단됩니다. 내보내기는 가능합니다.");
+              const signature = createHash("sha256").update(JSON.stringify([req.method, url.pathname, body, targets.map((s) => [s.key, s.sheet, s.spreadsheetId])])).digest("hex");
+              const confirmation = req.headers["x-tc2j-protected-confirm"];
+              const held = typeof confirmation === "string" ? protectionConfirmations.get(confirmation) : undefined;
+              if (typeof confirmation === "string") protectionConfirmations.delete(confirmation);
+              if (!held || held.signature !== signature || held.expires < Date.now()) {
+                for (const [key, value] of protectionConfirmations) if (value.expires < Date.now()) protectionConfirmations.delete(key);
+                if (protectionConfirmations.size >= 128) protectionConfirmations.delete(protectionConfirmations.keys().next().value!);
+                const challenge = randomUUID();
+                protectionConfirmations.set(challenge, { signature, expires: Date.now() + 120000 });
+                return send(res, 428, { error: "수정은 가능하지만 권장하지 않습니다. 저장할까요?", protectedConfirmation: challenge });
+              }
+            }
+          }
+        }
+      }
       send(res, 200, await route(req, url));
     } catch (e) {
       if (e instanceof HttpError) send(res, e.status, { error: e.message });
@@ -721,6 +873,11 @@ function send(res: ServerResponse, status: number, data: unknown): void {
 }
 
 async function readBody(req: IncomingMessage, limit = MAX_BODY): Promise<Record<string, unknown>> {
+  const cached = bodyCache.get(req);
+  if (cached) {
+    if (cached.size > limit) throw new HttpError(413, "요청이 너무 큼");
+    return cached.body;
+  }
   if (!(req.headers["content-type"] ?? "").startsWith("application/json")) throw new HttpError(415, "application/json만 받음");
   const chunks: Buffer[] = [];
   let size = 0;
@@ -732,6 +889,7 @@ async function readBody(req: IncomingMessage, limit = MAX_BODY): Promise<Record<
   try {
     const data = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
     if (typeof data !== "object" || data === null || Array.isArray(data)) throw new Error("객체가 아님");
+    bodyCache.set(req, { body: data as Record<string, unknown>, size });
     return data as Record<string, unknown>;
   } catch (e) {
     throw new HttpError(400, `JSON 본문을 읽지 못함 (${(e as Error).message})`);

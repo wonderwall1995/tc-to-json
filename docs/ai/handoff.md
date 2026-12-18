@@ -14,6 +14,128 @@
 - 남은 작업: 기획 보관 완료. 문서 5개만 `95fc1b074fadea11914dc950d04a949f72a8e8f0`으로 분리 커밋(REQ-0017, Codex), 저장 메시지·파일 목록 확인. 이 결과 기록은 후속 문서 커밋에 포함한다. 푸시 없음.
 - 다음 시작점: 향후 명시적인 재개 요청이 있을 때 초안의 미정 항목을 논의한다.
 
+## 2026-12-16 Codex — REQ-0016 종료·커밋/푸시
+
+- 사용자 요청으로 [REQ-0016](tasks/REQ-0016/README.md)을 완료 처리했다. [동일 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md)도 완료. 최종 기능은 아래 최신 구현 기록을 따른다.
+- 기준 main `b4b31ad2dd94aaab2d46a1d21a3b1a26ca4d7a14`. REQ-0016 변경만 커밋·origin/main 푸시 대상으로 선택한다. 기존 REQ-0015 구현/문서·REQ-0014 이전 세션 수정·사용자 data/snapshots·로컬 verification은 제외하며 보존한다. 공통 파일은 인덱스에서 작업별 내용을 분리한다.
+- 최종 작업 트리 검사는 102 pass·타입·보안 passed, 실제 브라우저 확인은 아래 기록. 분리한 커밋만의 검사는 임시 작업 폴더에서 별도로 수행한다. 커밋·푸시 실제 결과는 세션 종료 기록에 추가한다. 기존 REQ-0015 기록 중 세션은 이번에 임의 종료하지 않는다.
+- 미구현/후속: 중앙 ID/DB 통합·드래그 다중 선택/삭제·추가 기능 역제안·로컬 작업 로그 확장. 이 작업은 종료하며 후속 요청 없이 구현하지 않는다.
+
+## 2026-12-16 Codex — REQ-0016 선택 근거 진단 제거·탭 여백·드래그 유지
+
+- CED·맥락·근거 미등록 자체를 Health 문제에서 제거. 입력한 형식/참조 오류·충돌은 유지. VALID는 ‘문제 없음’, UNVERIFIED는 ‘확인 전’/참고로 표현. 상세 탭 위 구분선·상하12px 패딩 추가, 도움말·README 갱신.
+- 추가 버그: 텍스트 편집 드래그가 상세 안에서 시작해 밖에서 끝나면 click이 공통 조상에 발생해 닫히는 것을 Edge 실제 마우스로 재현. pointer down/up의 내부 경로를 기억해 그 제스처에서는 유지하고 다음 외부 클릭/명시적 닫기는 정상 동작하도록 수정. 임시 브라우저 검증 예외0.
+- 이력 의견 요청에 현재 독립 history/<TC ID>.jsonl append-only 구조·동일ID 재생성 연결·다른ID 별개·sync/restore 기록 시점을 확인해 설명. 로컬 작업 로그를 sync Revision과 구분하는 방향은 제안이며 이력 정책 변경은 하지 않았다. 삭제/재생성 로그 보존 회귀1개 추가.
+- 최종 verify04:41:50Z exit0(102 pass·skip0, 타입·보안passed). 기존 규칙 테스트의 근거 미등록 기대값을 새 기준에 맞춰 수정 후 통과. 임시 합성 dashboard/파일로 UI·드래그·이력 조회 확인, 실제 TC/Sheets 쓰기 없음. 임시 코드/데이터 정리, localhost4317 기존 dev 인자로 재시작.
+- 동일 REQ-0016/세션·기존 변경 보존·커밋/푸시 없음. 사용자 새로고침 후 확인 대기. 상세는 [동일 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md).
+
+## 2026-12-16 Codex — REQ-0016 우측 사이드바 내부 클릭 닫힘 수정
+
+- 버그 원인: 탭 클릭이 renderDetail로 클릭 타깃 DOM을 제거한 뒤 document의 closest 판정이 바깥 클릭으로 오인. app.js에서 원래 이벤트 composedPath의 detail-wrap 포함 여부를 먼저 검사하도록 수정했다.
+- Edge 합성 signin-001 dashboard에서 수정 전 편집 탭으로 재현, 수정 후 모든 탭·입력·라벨·배경·컬럼 JSON 유지 및 외부 클릭/닫기 버튼 정상 동작·값 불변·예외0 확인. 임시 코드/데이터 정리, 실제 TC·Sheets 쓰기 없음. 동일 REQ-0016/세션·기존 변경 보존·커밋/푸시 없음.
+- localhost4317 정적 파일 변경이므로 새로고침 후 확인. 최종 자동 검사·handoff 결과는 [동일 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md)에 기록한다.
+
+## 2026-12-16 Codex — REQ-0016 선택 셀 표시 확대
+
+- 사용자 피드백으로 좌상단 삼각형을 1px에서 6px로 확대(style.css만). 데이터·기능 변경 없음. diff --check·localhost4317 CSS 제공 확인 통과. 이번 CSS 크기 변경 후 전체 verify·브라우저 시각 검증은 재실행하지 않았다. 동일 REQ-0016/세션 기록 갱신, 커밋/푸시 없음.
+
+## 2026-12-16 Codex — REQ-0016 R+ 한 행 추가·빈 행 보존 고정
+
+- 최신 사용자 고정 기획 구현: `< R+ >` 가운데 동일32px 버튼으로 행 하나 직접 추가. TC ID 외 값은 비움. 사용자가 실제 ID 기반 저장/동기화 구조 설명 후 TC ID 필요를 확인해 기존 자동 ID를 유지했고, 별도 rowKey 구조는 도입하지 않았다. 빈 행 정리 질문은 ‘위치와 관계없이 저장·유지’를 선택받아 자동 정리는 없다.
+- 여러 행 추가 UI/API·수량 입력 폐기(/manage405), TC 관리는 목록만 유지. R+ POST /rows는 빈 본문만 허용하고 한 행 생성·추가 직렬화·이력/표시 순서의 ID 재사용 방지. view.json rowOrder로 끝 추가/재로딩 순서와 범위 번호 정합을 유지한다. 보호 시트 저장 확인 유지. 이전 기능 역제안·드래그 다중 선택은 보류.
+- app.js/style/inspector·server/view·dashboard 회귀·README/context/decisions/REQ 기록 변경, 동일 REQ-0016/세션. 기존 미커밋 변경 보존·커밋/푸시 없음.
+- 최종 verify04:29:46Z exit0(101 pass·skip0, 타입·보안passed). API 회귀로 앞/중간/뒤 빈 행 저장·불러오기 유지·bulk 거부·동시 추가·보호 확인 검사. Edge 임시 dashboard로 3버튼32px·일반모달 없이 한 행·끝 위치/재로딩·수량 없음·스냅샷 저장/JSON import 후 빈 행 보존·시트 불변·예외0 확인. 임시 코드/데이터 정리, 실제 사용자 TC·Sheets 쓰기 없음.
+- localhost4317 기존 dev 프로세스만 원래 인자로 재시작. 사용자 새로고침 후 확인 대기. 상세는 [동일 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md). 기존 REQ-0015 미완료 기록은 보존.
+
+## 2026-12-16 Codex — REQ-0016 TC 관리 추가·목록으로 정리
+
+- 최신 요청 구현 완료, 사용자 확인 대기. 접두사 입력을 제거하고 중복 없는 TC-0001 형식 자동 ID로 1회 1~300행을 추가한다. 관리·확인 모달은 720×560 고정, 700행 목록 내부 스크롤·라벨 간격·패딩·추가/목록 구분선을 적용했다. 관리·우클릭·상세 편집의 수동 행 삭제와 직접 삭제 API를 제거(405)했다. sync/restore의 기존 가드는 보존한다.
+- 사용자의 후속 이유는 드래그 다중 선택 후 삭제 구상이다. 드래그는 미구현. TC 관리의 공통 초기값·템플릿·목록 검색/바로가기와 표 선택 후 삭제·복제·비우기 분리는 제안이며 구현 합의가 아니다.
+- app.js/style/server·dashboard 회귀·README/context/decisions/REQ 기록 변경, 동일 REQ-0016/동일 세션 사용. 기존 미커밋 변경 보존, 커밋·푸시 없음.
+- 최종 verify 04:18:45Z exit 0(101 pass·skip 0, 타입·보안 passed). 임시 700행 dashboard+Edge에서 크기 고정·스크롤·패딩·301행 거부·자동 ID 충돌 회피·확인 전후·삭제 버튼 없음·기존 값/시트 보존·예외 0을 확인했다. 임시 코드·데이터 정리, 실제 사용자 TC·Sheets 쓰기 없음. localhost:4317은 원래 dev 인자로 재시작했고 HTTP 200을 확인했다. diff --check 통과, handoff-check는 기존 REQ-0015 미완료 세션 경고만 남았다. 상세는 [동일 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md).
+
+## 2026-12-16 Codex — REQ-0016 표시 모달 크기 고정·헤더 다이어트
+
+- 사용자 수정 구현: 기본 960×640 표시 모달 고정, 작은 viewport 안으로만 축소. 번호 목록 펼침/등록·체크박스 토글로 외형/위치 불변, 내부 스크롤. Column은 체크박스 복귀·토글 시 모달/스크롤 유지, Row 범위 등록 유지·목록 최대264px·간결한 기록/펼침 상태 보존. 과거 열 범위도 체크박스로 개별 표시 복원 가능.
+- 사용자 헤더 선택 3·4·6 제외: TC 파일명/개수·세션 가져오기/복원·저장 안 된 변경 문구 제거. 브랜드·Suite·마지막 저장 이름/파일명·오른쪽 동작 버튼/변경 점·기존 파일 목록 툴팁은 유지한다.
+- app.js/style.css/view.ts/dashboard 회귀·README/decisions·REQ 기록 변경. 동일 REQ-0016/동일 세션, 기존 미커밋 변경 보존·커밋/푸시 없음.
+- 최종 verify 04:10:57Z exit0(101 pass·skip0, 타입·보안 passed). 임시 700행·스냅샷 dashboard+Edge로 모달 위치/크기 불변·번호 목록 스크롤·체크박스/Row 등록/펼침 유지·헤더 제외·소형 viewport 축소·예외0 확인. 임시 코드/데이터 정리. 실사용자 TC·Sheets 쓰기 없음. 700 초과 성능은 미검증.
+- localhost:4317 기존 dev 프로세스를 원래 인자로 재시작해 서버 호환 변경 반영. 사용자 새로고침 후 확인 대기. 상세는 [동일 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md). 기존 REQ-0015 미완료 세션은 보존한다.
+
+## 2026-12-16 Codex — REQ-0016 범위 숨김 모달·보호 시트
+
+- 최신 요청 구현 완료, 동일 REQ-0016/동일 세션. 중앙 모달 좌 Column/우 Row의 N~N 범위 등록/해제·기존 개별 숨김 복원. view.json hiddenRanges에 당시 이름/TC ID targets 고정, 중첩 합집합 유지·목록 순서 변경 시 재확인·ID 열 보호.
+- Google 전체 시트 보호(경고 포함)는 footer.sheets 주황색. state에 true/false/null, 조회 실패 차단. 시트 쓰기/init 적용 차단, 로컬 JSON 저장 요청마다 경고 후 이번 요청만 확인(내용·대상 결합·일회/만료·재사용 불가), 다음 저장 재확인. 사용자 확정 답변에 따른 정책이며 ZIP 내보내기 유지. 표시 설정은 TC 내용 변경이 아니므로 확인 제외. 외부 파일 편집 권한 차단은 아니다.
+- provider/sheets/server/view, app/style/inspector, dashboard/protection 테스트, README/context/decisions/REQ 기록 수정. main `b4b31ad`와 기존 미커밋 변경 보존, 커밋/푸시 없음.
+- 최종 verify 04:02:11Z exit 0: 101 pass·skip 0, 타입·보안 passed. Edge 임시 보호 dashboard로 중앙분할/등록/해제·주황탭·저장 확인/취소/X·초안 복구·내보내기·시트 불변·예외0 확인. 임시 코드·데이터 정리.
+- localhost:4317 원래 dev 인자로 재시작, 실제 Google 메타데이터 조회 HTTP200(source 1·전체보호0·미확인0), 비밀값/시트명/TC내용 출력 없음. 실보호 시트에 쓰기·실제 보호설정 변경·실 TC변경 시험 없음. 부분 셀 범위 보호와 실제 원격 권한 쓰기는 미검증. 상세는 [동일 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md). 사용자 새로고침 후 확인 대기.
+
+## 2026-12-16 Codex — REQ-0016 행·컬럼 관리 및 선택 셀 표시
+
+- 동일 REQ-0016/동일 세션 사용. UI 구현 완료·사용자 확인 대기. main `b4b31ad2dd94aaab2d46a1d21a3b1a26ca4d7a14`, 기존 미커밋 REQ-0015·스냅샷 보존, 커밋/푸시 없음.
+- 열/행 표시: Suite view.json hiddenColumns·선택적 hiddenRows(TC ID), 원본을 지우지 않는 숨김/복원. 컬럼 클릭은 우측 공통 설정 JSON(인증정보 제외), 더블 클릭/우클릭은 입력 후 확인/취소. 이름 변경은 모든 Suite 로컬 필드·공통 설정·축/맥락/실행 열·ID 열 설정·숨김 이름 갱신, 값 보존·충돌 시 사전 거부. 실제 Sheets 헤더·과거 이력/스냅샷은 자동 수정하지 않는다.
+- TC 관리: 1회 1~300행 추가(ID 접두사+순번, 전체 Suite 상한 아님), 전체 목록 N~N행 삭제·대상 ID 확인 모달. 확인 후 데이터가 바뀌면 재확인 요구. 로컬 JSON만 변경. 접힌 sidebar 38px·화면 문구 숨김·28px 정사각 버튼·독립 위젯 상위 표시. 관리 구현/검증 뒤 사용자 순서 요청대로 셀 좌상단 1px 검정 직각삼각형 추가.
+- 변경: view.ts/server.ts, web/static 5개, dashboard 회귀 3개, README/context/decisions·작업 기록. API는 기존 토큰/Host 검사 유지. 새 외부 의존성 없음. 같은 폴더 CLI/sync 동시 사용 금지 유지, 중단 시 원자적 트랜잭션 보장은 없다.
+- 최종 verify 03:49:33Z exit 0: 98 pass·skip 0, 타입·보안 passed. Edge 임시 합성 dashboard로 숨김 reload·컬럼 JSON/rename 확인·TC 관리 확인/취소·sidebar/위젯/marker 확인, 예외 0. 여러 Suite·300 경계는 API 회귀로 확인. 실사용자 TC·실제 Sheets 쓰기 시험 없음. 임시 코드·데이터 정리.
+- localhost:4317 확인된 기존 dev 프로세스만 원래 인자로 재시작해 새 API HTTP 200 확인. 사용자 새로고침 후 확인. 다음은 사용자 피드백, 실제 Sheets 헤더 정합은 필요 시 별도 범위. 상세는 [동일 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md). 기존 REQ-0015 미완료 세션은 보존한다.
+
+## 2026-12-16 Codex — REQ-0016 셀 직접 편집·키 조작 확정
+
+- 최신 사용자 확정: Enter 반영, Shift+Enter 줄바꿈, Tab 반영 후 다음 셀(Shift+Tab 이전). Esc·바깥 UI 클릭 취소. 감싸는 div/카드·수정/취소 버튼 제거, TD에 textarea 직접 배치·셀 글꼴/좌측 정렬·자동 높이. 편집 시 상세 닫힘 유지. 바깥 클릭은 취소만 처리해 상세가 다시 열리지 않는다.
+- Tab은 화면에 보이는 편집 가능 셀 순서, ID/Rev 제외, 행 경계 이동. 끝은 반영 후 종료. 기존 로컬 JSON 저장 방식·최신 셀 대조 유지. app.js·style.css·inspector.js 변경. 동일 REQ-0016·세션 사용, 커밋/푸시 없음.
+- 임시 dashboard와 headless Edge 실제 키로 Enter·Shift+Enter·Tab/Shift+Tab·행 경계·ID 건너뛰기·Esc·외부 클릭 취소·단일 필드 보존·시트 불변·예외 0 확인. 사용자 데이터·Sheets 쓰기 없음. IME 실제 조합·모바일 키보드 미검증. 검증 코드·임시 데이터 정리.
+- localhost:4317 새로고침 후 사용자 확인 대기. 이전 편집 버튼/단축키 설명은 과거 구현이다. 최종 자동 검사·handoff-check 결과는 동일 세션에 기록한다.
+
+## 2026-12-16 Codex — REQ-0016 인라인 셀 편집으로 전환
+
+- 최신 사용자 요구에 따라 앞선 모달 셀 편집을 인라인 textarea로 교체. app.js·style.css·inspector.js 변경. 편집 시작 시 상세 닫기, 편집 중 타 셀 클릭으로 상세 열림 차단, 좌측 정렬·Enter 줄바꿈, 수정/Ctrl+Enter·취소/Esc 제공. 우클릭 최상단 편집은 클릭한 셀 대상(ID·Rev 비활성). 편집기 안 우클릭은 기본 텍스트 메뉴 유지.
+- 같은 REQ-0016·동일 세션 사용. 기존 미커밋 변경 보존·커밋/푸시 없음. 저장은 로컬 JSON만, 시트는 기존 Preview→적용. 편집 중 다른 작업은 수정/취소 후 가능하고 좌측 접기·검사는 유지.
+- 확인: 별도 임시 dashboard와 Edge 실제 클릭·키 입력으로 인라인/모달 없음·상세 닫힘·타 셀 클릭 잠금·좌측 정렬·줄바꿈·단일 필드 수정·취소·우클릭 편집 대상·시트 불변·예외 0 확인. 실제 사용자 데이터·Sheets 쓰기 없음. 임시 검증 코드·데이터 정리.
+- 최종 verify 03:31:23Z exit 0(95 pass·skip 0, 타입·보안 passed). localhost:4317 새로고침 후 사용자 확인 대기. 상세 기록은 [동일 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md). 기존 REQ-0015 미완료 세션은 보존한다.
+
+## 2026-12-16 Codex — REQ-0016 셀 수정·상세 외부 클릭 후속
+
+- 사용자 후속 요청 구현: sidebar.right 밖 UI 클릭 시 닫기, 다른 TC 클릭은 해당 상세로 전환. 첫 클릭은 상세 유지, 비-ID 셀 더블 클릭은 해당 셀만 수정하는 창(수정·취소, 로컬 JSON만). app.js·inspector.js 변경, 기존 변경 보존·커밋/푸시 없음. 작업·세션은 아래 REQ-0016 동일 링크.
+- 첫 클릭이 셀 DOM을 다시 만들면 dblclick이 끊기므로 선택 클래스만 갱신하도록 수정했다. 저장 전 최신 행을 조회해 다른 필드 보존·해당 셀 변경 시 거부. 기존 PUT의 동시 쓰기 원자성까지 보장하지 않는다.
+- 검증: 별도 임시 dashboard/MemoryProvider와 headless Edge 네이티브 클릭으로 열기·외부 닫기·더블 클릭·취소·여러 줄 수정·다른 필드 보존·시트 불변 확인, JS 예외 0. 임시 코드·데이터 정리. 실제 사용자 데이터·Sheets 쓰기 없음.
+- 최종 verify exit 0(95 test·skip 0, 타입·보안 passed, 03:25:45Z). localhost:4317 새로고침 후 사용자 확인 대기. 기존 REQ-0015 미완료 세션은 보존.
+
+## 2026-12-16 Codex — REQ-0016 작업대 UI 개선 구현
+
+- 작업·세션: [REQ-0016](tasks/REQ-0016/README.md), [동일 Codex 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md). 요청한 UI 구현 완료, 사용자 확인 대기. 앞선 대기 요청 뒤 사용자가 구체적인 UI 구현을 요청하여 해당 범위를 재개했다.
+- 기준: main `b4b31ad2dd94aaab2d46a1d21a3b1a26ca4d7a14`. 기존 REQ-0015 코드·문서·스냅샷 등 변경 보존. 이번 제품 변경은 web/static 5개 파일만. 커밋·푸시 없음.
+- 변경: 화면 제목 우측 접기/펼치기·독립 UI 검사 버튼, 상태줄 위 시트 전환 바, 표 내부 양축 스크롤·컬럼 헤더 고정, 검색/새 TC/개수를 view.header로 이동, 우클릭 안내·작업대 문구 제거, 중앙 Suite·TC 파일·마지막 저장·세션 가져오기/복원 출처 표시. 데이터 저장 방식 변경 없음. 출처는 단일 원본 파일로 오표기하지 않으며 세션 출처는 새로고침 후 지속하지 않는다.
+- 자동 검사: 최종 verify projects/tc-to-json exit 0(95 test·skip 0, 타입·보안 passed), node --check·diff --check 통과. 최초 sandbox audit 불완전 보고서 실패는 권한 실행에서 해결했다.
+- 실제 확인: headless Edge로 접기/펼치기·검사 ON/OFF·도구 위치·시트 바·중앙 표시, DOM 합성 200행×20칸의 양축 스크롤·컬럼 헤더 고정, 600px 화면 가로 넘침 없음, JS 예외 0. 임시 브라우저 검증 코드 삭제. 사용자 데이터·Sheets 쓰기 없음. 실제 import/restore 새 표시와 다수 Suite 전환은 브라우저 미검증.
+- 다음 시작점: localhost:4317 새로고침 후 사용자 배치 피드백. 중앙 DB·ID 통합은 별도 기획으로 유지. 기존 REQ-0015 세션 미완료는 이번에 변경하지 않는다.
+
+## 2026-12-16 Codex — REQ-0016 사용자 테스트 후 논의 대기
+
+- 작업·세션: [REQ-0016](tasks/REQ-0016/README.md), [Codex 세션](tasks/REQ-0016/sessions/2026-12-16_030007_UTC_codex_0ca28020.md). 상태 보류. 사용자가 직접 테스트한 뒤 논의하자고 요청하여 추가 질문·구현을 멈춘다.
+- 목표·우선순위: tc-to-json 사용성 및 TC와 웹 연결의 문제 여부 대조. UI 요소↔TC↔자동화 테스트 연결, 신규·기존 UI의 ID 변경·누락을 Claude Code가 감지해 제안하는 과정은 후속 관심사. Hermes-agent/rusty-design 중 어디에 붙일지는 미정이며 지금 구현하지 않는다. 대조할 정확한 범위도 사용자 테스트 후 구체화한다.
+- 기준·변경: main `b4b31ad2dd94aaab2d46a1d21a3b1a26ca4d7a14`. 기존 REQ-0015 구현·문서 및 스냅샷 등 미커밋 변경을 보존. 이번 변경은 REQ-0016 작업·세션 및 이 인수인계뿐. 제품 코드 변경·커밋·푸시 없음.
+- 확인: req-help/list/new·프로젝트 --plain 성공, 필수 문서·Git 상태 확인. CodeGraph로 웹 목록·TC 모델의 초기 구조만 열람. 브리지 출력은 실제 훅 활성 증거가 아니다. 구현 전이므로 verify·보안·제품 동작 검사는 실행하지 않음.
+- 실패·다음 시작점: Git 전역 ignore 접근 경고가 있었으나 상태·HEAD 조회 성공. 연결 실패 없음. 사용자 테스트 결과를 기다린 뒤 관찰된 불편·불일치를 논의한다. handoff-check 결과는 세션에 기록한다.
+
+## 2026-12-13 Codex — REQ-0015까지 제품 역할·기대치 후속 검토(RE​​Q 기능 사용 안 함)
+
+- 목표·상태: 사용자가 REQ-0015까지 변경을 검토하고 TC 설계·회복·관리와 TMS/Sheets 일원화의 역할·기대치를 논의해 달라고 요청했다. 검토 완료, [후속 분석](../plan/2026-12-13-req15-product-review.md)에 현재 구현·기대치·재현 결과를 기록했다. 새 구현 요구사항이나 확정 결정은 아니다.
+- 기준: `main`, HEAD `b4b31ad`. 시작 시 기존 REQ-0015 구현·문서, handoff·REQ-0014 세션 수정, 미추적 스냅샷·verification 등이 있었으며 보존했다. 이번 변경은 후속 분석 신규와 이 섹션 추가뿐이다. 제품 코드 변경·커밋·푸시 없음.
+- 결론·제안: 규칙별 버전·TC 검토 연결·수정안·작업 묶음이 생겨 TC 정의·검토·회복을 중심으로 하는 TMS의 기반이 됐다. 일원화는 TC 식별·정의 버전·검토 흐름과 외부 도구의 연결로 정의할 것을 제안. 결정/상태 모델을 통한 설계와 TC Revision·제품 버전에 연결된 실행 기록은 남은 범위. LLM 직접 호출 안 함이라는 기존 결정 유지.
+- 검증: `pnpm.cmd test` 95개 통과·skip 0, `pnpm.cmd typecheck` exit 0. 임시 합성 lockout 표본에서 기본 묶음의 PW-02·AD-02 누락과 `--all` 포함 확인. 추가 재현: 묶음 생성 후 propose 전에 사람이 바꾼 TC를 오래된 before 없는 초안이 현재 기준으로 등록·승인하여 교체할 수 있음. 규칙 삭제는 impact review로 잡히지만 해당 규칙을 근거로 한 deprecate는 명시 참조 시 등록 거부·기본 참조 시 승인 차단. 재현 데이터는 이번에 만든 OS 임시 폴더만 사용하고 경로 확인 후 정리했다.
+- 실제 동작·미검증: 이번 실행은 합성 파일 공급자·코어 함수만. 실제 Sheets·제품·브라우저·외부 TMS·LLM 호출 및 보안 재실행 없음. 기존 verification의 보안 통과 기록과 이번 검토를 구분한다. 정답표·기존 초안을 읽었으므로 이번 세션은 블라인드 초안 평가로 사용할 수 없다.
+- 남은 작업·다음 시작점: 사용자와 역할·기대치를 논의한다. 구현 후보는 묶음 생성~초안 등록 간 TC/규칙 기준 보존, 삭제 규칙에 따른 폐기·연결 전환 처리, 실제 기능 소표본의 설계/회복~재실행. 상세는 분석 문서. 아래 Claude의 REQ-0015 미커밋 상태·후속 제안은 보존한다. handoff-check는 기록 후 실행하며 새 분석 문서로 기존 자동 검증 지문과 차이가 날 수 있어 이를 최신 자동 검증으로 간주하지 않는다.
+
+## 2026-12-13 Claude — REQ-0015 LLM 호출 여부: 호출 안 함, 초안 묶음·채점 완료
+
+- 활성 작업·세션: [REQ-0015](tasks/REQ-0015/README.md) 완료, 세션 [2026-12-12_215019_UTC_claude_720e9ce5](tasks/REQ-0015/sessions/2026-12-12_215019_UTC_claude_720e9ce5.md). 계획·역제안: [LLM 활용 계획](../plan/2026-12-13-llm-usage-plan.md).
+- 기준: `main`, HEAD `b4b31ad`(REQ-0014, origin 푸시됨). 시작 시 미커밋 handoff·REQ-0014 세션 기록 수정과 미추적 `data/snapshots/`·`verification.json`이 있었고 보존.
+- 결정: 도구는 LLM을 호출하지 않는다(사용자). `draft-context` 묶음(맥락·실행 값 열 제외 = 외부 전송 범위 기준) + `proposals-eval` 채점(정답표 `accept`). decisions 2026-12-13 'LLM 호출'.
+- 변경(미커밋): 새 `src/drafting.ts`·`test/drafting.test.ts`·계획 문서·REQ-0015 기록, 수정 `src/cli.ts`·`examples/lockout/answers.json`(accept)·README·decisions·context.
+- 검증: `pnpm test` 95개 통과·skip 0, 하네스 `verify projects/tc-to-json` exit 0(test·typecheck·security passed).
+- 실제 동작: 합성 표본 CLI로 채점(REQ-0014 초안 10/10, 자기 채점)과 묶음(기본 영향 TC 8/10 — PW-02·AD-02 누락, `--all` 10/10) 확인. 블라인드 초안·실제 데이터는 미검증.
+- 다음 시작점: 계획 7절 — 새 대화나 Codex에서 묶음만으로 블라인드 초안 → 채점(Codex 검토 겸 제안). 이후 역제안 A(묶음 범위 보강) 또는 B(연결 검토) 새 REQ. 커밋은 사용자 요청 시 `(REQ-0015)`.
+
 ## 2026-12-13 Claude — REQ-0013 커밋·푸시, REQ-0014 수정안 검토·적용 완료
 
 - 활성 작업·세션: [REQ-0014](tasks/REQ-0014/README.md) 완료, 세션 [2026-12-12_213638_UTC_claude_de40a73b](tasks/REQ-0014/sessions/2026-12-12_213638_UTC_claude_de40a73b.md). 다음 후보는 REQ-0015(LLM 호출 여부 논의, 아직 기록 없음).
@@ -23,7 +145,8 @@
 - 검증: `pnpm test` 92개 통과·skip 0, `pnpm typecheck` exit 0, 하네스 `verify projects/tc-to-json` exit 0(test·typecheck·security passed).
 - 실제 동작: 합성 표본으로 CLI(propose→승인→손으로 TC 수정 후 승인 거부·JSON 그대로→거절)와 headless Edge '수정안' 화면(After 수정 승인·거절·판단 보류 비활성, 오류 0) 확인. 시험으로 13개 승인 후 다시 볼 TC가 판단 보류 LG-13만 남고 sync가 시트에 반영됨을 확인.
 - 미검증: [REQ-0014 목록](tasks/REQ-0014/unverified.md), [REQ-0013 목록](tasks/REQ-0013/unverified.md). 실제 Google Sheets, 다수 Suite·대량, After 품질 채점 없음.
-- 다음 시작점: 사용자 요청 시 `(REQ-0014)` 커밋(REQ-0013 세션 기록 갱신 포함)·푸시. Codex 검토 제안. `data/snapshots/` 커밋 여부 미정.
+- 커밋·푸시: 사용자 요청으로 `b4b31ad`(REQ-0014) 커밋, origin/main 푸시 완료(`870e79d..b4b31ad`). 이 기록 갱신만 미커밋.
+- 다음 시작점: REQ-0015(LLM 호출 여부 논의)를 `/req`로 새 작업 생성. Codex 검토 제안. `data/snapshots/` 커밋 여부 미정.
 ## 2026-12-13 Claude — REQ-0013 규칙 근거·TC 연결·영향 식별 완료
 
 - 활성 작업·세션: [REQ-0013](tasks/REQ-0013/README.md) 완료, 세션 [2026-12-12_210905_UTC_claude_0660050c](tasks/REQ-0013/sessions/2026-12-12_210905_UTC_claude_0660050c.md). 다음은 [REQ-0014](tasks/REQ-0014/README.md)(수정안·검토·적용, 정의만 됨).
@@ -64,3 +187,7 @@
   3. Execution Record·Product Version(기획 3절), 맥락 키 `api`·`ui`·`requirements`(4절), SQLite 색인, 행 순서, 남은 확인 모달.
 - 활성 작업: [REQ-0013](tasks/REQ-0013/README.md) 규칙 근거와 TC 연결·영향 식별(회복 흐름 1부) — 정의 확정·구현 전. 2부 [REQ-0014](tasks/REQ-0014/README.md) 수정안·검토·적용도 정의만 함. LLM 호출은 보류, REQ-0015에서 논의. 규칙은 별도 시트 탭, 규칙 단위 버전·의미/표현 분류(decisions 2026-12-13), 세션 [2026-12-12_205557_UTC_claude_3ef7ae15](tasks/REQ-0013/sessions/2026-12-12_205557_UTC_claude_3ef7ae15.md). 사용자 선택: 합성 정답 표본, 맥락 `requirements` 연결. 위 Codex 분석을 Claude가 평가해 범위를 줄인 결과. 선행 결함: `test/context.test.ts`가 `C:\data\history`에 씀.
 - 다음 시작점: 새 대화에서 `/req` 이어가기 → REQ-0013 완료 조건 0부터. 미정: `C:\data\history` 시험 잔여 파일 삭제, `data/snapshots/` 커밋 여부. 보류 후보: 시트 현재 상태 읽기 버튼(화면 헤더). 그다음 REQ 선택(위 후보). 실제 TC는 맥락 근거·축 값이 없어 Health는 모두 UNVERIFIED, Coverage는 분류 0. `pnpm dev --config tc-to-json.config.json`. `git status`·`git log`로 대조.
+
+## REQ-0016 후속: ID 기획 검토·dev 접속
+
+사용자 요청으로 ID 기획의 역할 분리·감지 근거·검토 흐름을 [검토 문서](tasks/REQ-0016/id-planning-review.md)에 기록했다. 구현 결정은 아니다. 기존 dev 서버의 http://localhost:4317 및 /inspector.js HTTP 200 확인. 신규 실행은 포트 점유로 종료했으며 기존 서버 유지. 제품 코드 변경·커밋·푸시 없음. 사용자 테스트 후 논의 대기는 유지한다.

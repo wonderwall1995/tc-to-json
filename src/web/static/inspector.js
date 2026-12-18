@@ -6,6 +6,23 @@
 // per Suite or TC) plus an entry here. Any other meaningful element inside a registered area is still
 // picked, with a derived ID "<area id>/<element>" marked 미등록; register it when it needs a fixed ID.
 const UI_NAMES = {
+  "tools.row-add": ["빈 행 하나 추가 R+", "app.js#addSingleRow"],
+  "modal.display": ["열/행 숨김 범위 관리", "app.js#openColumnsMenu"],
+  "display.columns": ["컬럼 숨김 범위", "app.js#openColumnsMenu"],
+  "display.rows": ["행 숨김 범위", "app.js#openColumnsMenu"],
+  "modal.protected-save": ["보호 시트 JSON 저장 확인", "app.js#api"],
+  "columns.menu": ["컬럼 관리 메뉴", "app.js#columnMenu"],
+  "detail.column.json": ["공통 컬럼 JSON", "app.js#showColumn"],
+  "modal.manage": ["TC 행 관리", "app.js#manageTcs"],
+  "modal.column-rename": ["컬럼 이름 변경 확인", "app.js#renameColumnInput"],
+  "rows.cell.value": ["셀 텍스트 입력", "app.js#editCell"],
+  "rows.menu.edit": ["셀 편집 메뉴", "app.js#openRowMenu"],
+  "sidebar.toggle": ["좌측 사이드바 접기·펼치기", "app.js#sidebar-toggle"],
+  "inspector.control": ["독립 UI 검사 버튼", "inspector.js"],
+  "header.origin": ["현재 TC 파일과 작업 출처", "app.js#renderWorkOrigin"],
+  "footer.sheets": ["하단 시트 바", "app.js#renderSourceList"],
+  "footer.sheets.item": ["시트 전환", "app.js#renderSourceList"],
+  "view.header.rows": ["행 검색·새 TC·개수", "index.html"],
   "app.header": ["상단 헤더", "index.html"],
   "header.actions": ["헤더 동작 버튼 묶음", "index.html"],
   "header.save": ["저장 버튼(스냅샷)", "index.html · app.js#saveModal"],

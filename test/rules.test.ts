@@ -136,7 +136,8 @@ test("review, link and Health: rule-based STALE clears only by moving the review
     assert.throws(() => reviewTc(lg03, "맥락", t.index, "x", undefined, "LOCK-04"), /연결돼 있지 않음/);
 
     const lg09 = t.records.find((x) => x.name === "LG-09")!.fields;
-    assert.equal(health(lg09, t.index).state, "UNVERIFIED");
+    assert.equal(health(lg09, t.index).state, "VALID"); // no rule link is optional, not a Health problem
+    assert.equal(impactOf("LG-09", lg09, "맥락", t.index).state, "unlinked");
     const linked = linkTc(lg09, "맥락", t.index, "LOCK-01", "검토자", "2026-12-13");
     assert.equal(impactOf("LG-09", linked, "맥락", t.index).state, "ok");
     assert.equal(impactOf("LG-09", unlinkTc(linked, "맥락", "LOCK-01"), "맥락", t.index).state, "unlinked");

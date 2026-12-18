@@ -1,6 +1,6 @@
 /* Dev-only UI inspector (served with serve --dev). */
-.sidebar .insp-toggle { position: relative; z-index: 1002; width: 100%; text-align: left; font-size: 12.5px; color: var(--muted); border: 1px dashed var(--line); background: var(--panel); }
-.sidebar .insp-toggle.on { color: #b4237a; border-color: #b4237a; background: #fdeef6; font-weight: 600; }
+.insp-toggle { position: relative; z-index: 1002; text-align: left; font-size: 12.5px; color: var(--muted); border: 1px dashed var(--line); background: var(--panel); }
+.insp-toggle.on { color: #b4237a; border-color: #b4237a; background: #fdeef6; font-weight: 600; }
 
 .insp-highlight {
   position: fixed; z-index: 1000; pointer-events: none;

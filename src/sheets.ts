@@ -70,6 +70,16 @@ export class SheetsProvider implements TableProvider {
     await this.call(`${this.base}:batchUpdate`, "POST", { requests: [{ addSheet: { properties: { title: name } } }] });
   }
 
+  async sheetProtection(sheet: string): Promise<{ protected: boolean; warningOnly: boolean }> {
+    const data = await this.call<{ sheets?: Array<{ properties?: { title?: string }; protectedRanges?: Array<{ range?: { sheetId?: number; startRowIndex?: number; endRowIndex?: number; startColumnIndex?: number; endColumnIndex?: number }; warningOnly?: boolean }> }> }>(
+      `${this.base}?fields=sheets(properties(title),protectedRanges(range,warningOnly))`, "GET");
+    if (!Array.isArray(data.sheets)) throw new Error("시트 보호 정보를 확인하지 못함");
+    const found = data.sheets.find((s) => s.properties?.title === sheet);
+    if (!found) return { protected: false, warningOnly: false }; // A missing tab can still be created by init.
+    const whole = (found.protectedRanges ?? []).filter((p) => p.range && (p.range.startRowIndex ?? 0) === 0 && (p.range.startColumnIndex ?? 0) === 0 && p.range.endRowIndex === undefined && p.range.endColumnIndex === undefined);
+    return { protected: whole.length > 0, warningOnly: whole.length > 0 && whole.every((p) => p.warningOnly === true) };
+  }
+
   async read(sheet: string): Promise<string[][]> {
     const url = `${this.base}/values/${encodeURIComponent(a1(sheet))}?valueRenderOption=FORMATTED_VALUE`;
     const data = await this.call<{ values?: unknown[][] }>(url, "GET");
@@ -77,6 +87,7 @@ export class SheetsProvider implements TableProvider {
   }
 
   async write(sheet: string, cells: CellWrite[], appends: string[][]): Promise<void> {
+    if ((cells.length || appends.length) && (await this.sheetProtection(sheet)).protected) throw new Error("보호 시트에는 쓸 수 없습니다. JSON 내보내기를 사용하세요.");
     if (cells.length > 0) {
       await this.call(`${this.base}/values:batchUpdate`, "POST", {
         valueInputOption: "RAW",

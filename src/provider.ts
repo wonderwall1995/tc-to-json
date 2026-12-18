@@ -14,6 +14,7 @@ export interface TableProvider {
   write(sheet: string, cells: CellWrite[], appends: string[][]): Promise<void>;
   listSheets(): Promise<string[]>;
   addSheet(name: string): Promise<void>;
+  sheetProtection?(sheet: string): Promise<{ protected: boolean; warningOnly: boolean }>;
 }
 
 export class MemoryProvider implements TableProvider {

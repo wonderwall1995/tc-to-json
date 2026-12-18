@@ -11,6 +11,139 @@ import { JsonStore } from "../src/store.ts";
 import { applySync, LocalChangedError, MassDeleteError, planSync } from "../src/sync.ts";
 import { createDashboard } from "../src/web/server.ts";
 
+test("protected sheets require a fresh payload-bound JSON confirmation; sheet apply and unknown status are blocked", async () => {
+  const t = await setup([["ID", "동작"], ["T1", "before"]]); await t.sync();
+  let unknown = false;
+  const provider = Object.assign(t.provider, { sheetProtection: async () => { if (unknown) throw new Error("offline"); return { protected: true, warningOnly: true }; } });
+  const dash = createDashboard(t.cfg, async () => provider), port = await dash.listen(0), path = "/api/sources/0/tcs/T1";
+  const body = { fields: { ID: "T1", 동작: "after" } };
+  const put = (confirmation?: string, value: unknown = body) => call(port, "PUT", path, { token: dash.token, body: value, confirmation });
+  try {
+    assert.equal((await call(port, "GET", "/api/state", { token: dash.token })).data.sources[0].protection.protected, true);
+    const denied = await put(); assert.equal(denied.status, 428);
+    assert.equal((await t.store.readAll()).records.get("T1")?.동작, "before");
+    const changed = await put(denied.data.protectedConfirmation, { fields: { 동작: "different" } }); assert.equal(changed.status, 428);
+    const fresh = await put(); assert.equal((await put(fresh.data.protectedConfirmation)).status, 200);
+    assert.equal((await t.store.readAll()).records.get("T1")?.동작, "after");
+    assert.equal((await put(fresh.data.protectedConfirmation)).status, 428); // cannot reuse consent
+    assert.equal((await call(port, "POST", "/api/sources/0/apply", { token: dash.token, body: {} })).status, 423);
+    assert.equal((await call(port, "POST", "/api/init", { token: dash.token, body: { apply: true } })).status, 423);
+    assert.equal((await call(port, "DELETE", path, { token: dash.token })).status, 405);
+    assert.equal((await t.store.readAll()).records.get("T1")?.동작, "after");
+    const rowRequest = await call(port, "POST", "/api/sources/0/rows", { token: dash.token, body: {} });
+    assert.equal(rowRequest.status, 428);
+    const rowAdded = await call(port, "POST", "/api/sources/0/rows", { token: dash.token, body: {}, confirmation: rowRequest.data.protectedConfirmation });
+    assert.equal(rowAdded.status, 200);
+    assert.deepEqual((await t.store.readAll()).records.get(rowAdded.data.id), { ID: rowAdded.data.id });
+    unknown = true;
+    assert.equal((await call(port, "POST", "/api/sources/0/tcs", { token: dash.token, body: { id: "X" } })).status, 423);
+    assert.equal((await call(port, "GET", "/api/state", { token: dash.token })).data.sources[0].protection.protected, null);
+    assert.equal(t.provider.sheets.get("TC")![1]![1], "before");
+  } finally { dash.server.close(); await t.cleanup(); }
+});
+
+test("registered hidden ranges bind names and IDs, reject stale layouts, preserve overlaps and manual settings", async () => {
+  const t = await setup([["ID", "동작", "결과", "환경"], ["T1", "a", "Pass", "DEV"], ["T2", "b", "", "DEV"]]); await t.sync();
+  const dash = createDashboard(t.cfg, async () => t.provider), port = await dash.listen(0), path = "/api/sources/0/view/ranges";
+  const req = (method: string, suffix = "", body?: unknown) => call(port, method, path + suffix, { token: dash.token, body });
+  try {
+    const layout = (await req("GET")).data;
+    const columns = await req("POST", "", { axis: "columns", from: 2, to: 3, layoutId: layout.layoutId });
+    assert.equal(columns.status, 200);
+    const shown = await call(port, "POST", "/api/sources/0/view/hidden", { token: dash.token, body: { column: "동작", hidden: false } });
+    assert.deepEqual(shown.data.hiddenRanges[0].targets, ["결과"]);
+    await req("DELETE", "/" + shown.data.hiddenRanges[0].id);
+    assert.equal((await req("POST", "", { axis: "columns", from: 1, to: 2, layoutId: layout.layoutId })).status, 400);
+    const first = await req("POST", "", { axis: "rows", from: 1, to: 2, layoutId: layout.layoutId }); assert.equal(first.status, 200);
+    const second = await req("POST", "", { axis: "rows", from: 2, to: 2, layoutId: layout.layoutId }); assert.equal(second.status, 200);
+    assert.deepEqual(second.data.hiddenRanges[0].targets, ["T1", "T2"]);
+    const remaining = await req("DELETE", "/" + first.data.hiddenRanges[0].id); assert.equal(remaining.data.hiddenRanges.length, 1);
+    assert.deepEqual(remaining.data.hiddenRanges[0].targets, ["T2"]);
+    await call(port, "POST", "/api/sources/0/view/hidden", { token: dash.token, body: { column: "환경", hidden: true } });
+    assert.equal((await req("GET")).data.view.hiddenRanges.length, 1);
+    await t.store.write("T3", { ID: "T3" });
+    assert.equal((await req("POST", "", { axis: "rows", from: 1, to: 1, layoutId: layout.layoutId })).status, 409);
+    assert.equal((await t.store.readAll()).records.get("T1")?.동작, "a");
+  } finally { dash.server.close(); await t.cleanup(); }
+});
+
+test("R+ adds one empty row, preserves its order and blank rows through save/import, and retires bulk add", async () => {
+  const t = await setup([["ID", "동작"], ["T1", "keep"]]); await t.sync();
+  await t.store.write("A", { ID: "A" }); // leading empty row
+  const dash = createDashboard(t.cfg, async () => t.provider), port = await dash.listen(0);
+  const req = (path: string, body: unknown) => call(port, "POST", `/api/sources/0/${path}`, { token: dash.token, body });
+  try {
+    assert.equal((await req("manage", { action: "add", ids: ["X", "Y"] })).status, 405);
+    assert.equal((await req("rows", { count: 2 })).status, 400);
+    const first = await req("rows", {}); assert.equal(first.status, 200);
+    assert.deepEqual((await t.store.readAll()).records.get(first.data.id), { ID: first.data.id });
+    const second = await req("rows", {});
+    await call(port, "PUT", `/api/sources/0/tcs/${second.data.id}`, { token: dash.token, body: { fields: { 동작: "value" } } });
+    const third = await req("rows", {});
+    const list = () => call(port, "GET", "/api/sources/0/tcs", { token: dash.token });
+    assert.deepEqual((await list()).data.tcs.map((tc: any) => tc.id), ["A", "T1", first.data.id, second.data.id, third.data.id]);
+    const saved = await req("snapshots", { label: "with blanks" }); assert.equal(saved.status, 200);
+    const records = [...(await t.store.readAll()).records].map(([id, fields]) => ({ id, fields }));
+    const plan = await req("import", { records });
+    assert.equal((await req("import", { records, apply: true, planId: plan.data.planId })).status, 200);
+    assert.equal((await t.store.readAll()).records.size, 5); // leading, middle and trailing empty rows survive
+    const pair = await Promise.all([req("rows", {}), req("rows", {})]);
+    assert.equal(new Set(pair.map((r) => r.data.id)).size, 2);
+    assert.equal((await t.store.readAll()).records.size, 7);
+    assert.equal((await call(port, "DELETE", `/api/sources/0/tcs/${first.data.id}`, { token: dash.token })).status, 405);
+    assert.equal((await call(port, "POST", "/api/sources/0/rows", { body: {} })).status, 403);
+    assert.equal(t.provider.sheets.get("TC")![1]![1], "keep");
+  } finally { dash.server.close(); await t.cleanup(); }
+});
+
+test("row display persists without changing TC; common column rename preserves values and rejects collisions", async () => {
+  const t = await setup([["ID", "동작", "결과", "환경"], ["T1", "keep", "Pass", "DEV"]]);
+  await t.sync();
+  const raw = { provider: { type: "file", path: "unused" }, sheet: "TC", dataDir: t.dir, idColumn: "ID", headerRow: 1, columns: ["ID", "동작", "결과", "환경"], axes: ["환경"], executionColumns: ["결과"] };
+  const configPath = join(t.dir, "config.json"); await writeFile(configPath, JSON.stringify(raw));
+  const dash = createDashboard(parseConfig(raw, t.dir), async () => t.provider, { configPath }), port = await dash.listen(0);
+  const req = (path: string, body: unknown) => call(port, "POST", path, { token: dash.token, body });
+  try {
+    assert.equal((await req("/api/sources/0/view/rows", { id: "T1", hidden: true })).status, 200);
+    const view = await req("/api/sources/0/view/hidden", { column: "동작", hidden: true });
+    assert.deepEqual(view.data.hiddenRows, ["T1"]);
+    assert.equal((await t.store.readAll()).records.get("T1")?.동작, "keep");
+    const metadata = await call(port, "GET", "/api/columns", { token: dash.token });
+    assert.equal(metadata.data.provider, undefined);
+    assert.equal((await req("/api/columns", { from: "동작", to: "환경" })).status, 409);
+    assert.equal((await req("/api/columns", { from: "동작", to: "행동" })).status, 200);
+    const renamedView = JSON.parse(await readFile(join(t.dir, "view.json"), "utf8"));
+    assert.deepEqual(renamedView.hiddenColumns, ["행동"]);
+    assert.deepEqual(renamedView.hiddenRows, ["T1"]);
+    const fields = (await t.store.readAll()).records.get("T1")!;
+    assert.equal(fields.행동, "keep"); assert.equal(fields.동작, undefined); assert.equal(fields.결과, "Pass");
+    assert.ok(JSON.parse(await readFile(configPath, "utf8")).columns.includes("행동"));
+    assert.equal((await req("/api/columns", { from: "ID", to: "식별자" })).status, 200);
+    assert.equal((await t.store.readAll()).records.get("T1")?.식별자, "T1");
+    assert.equal(JSON.parse(await readFile(configPath, "utf8")).idColumn, "식별자");
+    assert.equal(t.provider.sheets.get("TC")![0]![1], "동작");
+  } finally { dash.server.close(); await t.cleanup(); }
+});
+
+test("common rename preflights every Suite before writing and updates all Suites", async () => {
+  const t = await setup([["ID", "동작"]]);
+  const raw = { provider: { type: "file", path: "unused" }, sources: [{ key: "a", sheet: "A" }, { key: "b", sheet: "B" }], dataDir: t.dir, idColumn: "ID", headerRow: 1, columns: ["ID", "동작"], axes: [] };
+  const cfg = parseConfig(raw, t.dir), configPath = join(t.dir, "config.json");
+  const a = new JsonStore(cfg.sources[0]!.dataDir), b = new JsonStore(cfg.sources[1]!.dataDir);
+  await a.write("T1", { ID: "T1", 동작: "a" }); await b.write("T2", { ID: "T2", 동작: "b", 행동: "collision" });
+  await writeFile(configPath, JSON.stringify(raw));
+  const dash = createDashboard(cfg, async () => t.provider, { configPath }), port = await dash.listen(0);
+  const renameColumn = () => call(port, "POST", "/api/columns", { token: dash.token, body: { from: "동작", to: "행동" } });
+  try {
+    assert.equal((await renameColumn()).status, 409);
+    assert.equal((await a.readAll()).records.get("T1")?.동작, "a");
+    await b.write("T2", { ID: "T2", 동작: "b" });
+    assert.equal((await renameColumn()).status, 200);
+    assert.equal((await a.readAll()).records.get("T1")?.행동, "a");
+    assert.equal((await b.readAll()).records.get("T2")?.행동, "b");
+  } finally { dash.server.close(); await t.cleanup(); }
+});
+
 async function setup(values: string[][]) {
   const dir = await mkdtemp(join(tmpdir(), "tc2j-dash-"));
   const cfg: Config = {
@@ -74,7 +207,7 @@ test("a plan is refused once local JSON changed after it was made", async () => 
   }
 });
 
-function call(port: number, method: string, path: string, opts: { token?: string; body?: unknown; host?: string; origin?: string } = {}) {
+function call(port: number, method: string, path: string, opts: { token?: string; body?: unknown; host?: string; origin?: string; confirmation?: string } = {}) {
   return new Promise<{ status: number; data: any; text: string }>((resolve, reject) => {
     const body = opts.body === undefined ? undefined : JSON.stringify(opts.body);
     const req = request(
@@ -86,6 +219,7 @@ function call(port: number, method: string, path: string, opts: { token?: string
         headers: {
           host: opts.host ?? `127.0.0.1:${port}`,
           ...(opts.token ? { "x-tc2j-token": opts.token } : {}),
+          ...(opts.confirmation ? { "x-tc2j-protected-confirm": opts.confirmation } : {}),
           ...(opts.origin ? { origin: opts.origin } : {}),
           ...(body ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : {}),
         },
@@ -400,14 +534,14 @@ test("dashboard: TC list carries Health; CONFLICTED appears only after a Preview
     let list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
     const state = (id: string) => list.data.tcs.find((x: any) => x.id === id).health.state;
     assert.equal(state("T1"), "DEPRECATED");
-    assert.equal(state("T2"), "UNVERIFIED");
+    assert.equal(state("T2"), "VALID");
     assert.deepEqual(list.data.health, { sheetRead: false, cedNotes: 0 });
 
     // Same cell edited on both sides -> conflict, known once the Suite is previewed.
     await call(port, "PUT", "/api/sources/0/tcs/T2", { token: tok, body: { fields: { 동작: "JSON 수정", 결과: "", 맥락: '{"memo":"근거 없음"}' } } });
     t.provider.sheets.get("TC")![2]![1] = "시트 수정";
     list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
-    assert.equal(state("T2"), "UNVERIFIED");
+    assert.equal(state("T2"), "VALID");
     await call(port, "POST", "/api/sources/0/preview", { token: tok });
     list = await call(port, "GET", "/api/sources/0/tcs", { token: tok });
     assert.equal(state("T2"), "CONFLICTED");

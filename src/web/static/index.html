@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="tc2j-token" content="__TC2J_TOKEN__">
-  <title>tc-to-json 작업대</title>
+  <title>tc-to-json</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
   <!--TC2J_DEV-->
@@ -14,7 +14,8 @@
        right sidebar; the tool widget floats at the bottom of the center, just above the footer. -->
   <div class="app" id="app">
     <header class="top" data-ui-id="app.header">
-      <div class="brand">tc-to-json <span>작업대</span></div>
+      <div class="brand">tc-to-json</div>
+      <div id="work-origin" class="work-origin" data-ui-id="header.origin" role="status"></div>
       <div class="header-actions" data-ui-id="header.actions">
         <button id="save" type="button" data-ui-id="header.save" title="현재 Suite 상태를 스냅샷으로 저장 (Ctrl+S)">저장<span id="save-dot" class="dot" hidden></span></button>
         <button id="import" type="button" data-ui-id="header.import" title="JSON 파일을 하나 또는 여러 개 골라 현재 Suite로 가져오기">불러오기</button>
@@ -24,8 +25,9 @@
     </header>
 
     <aside id="sidebar" class="sidebar" aria-label="탐색" data-ui-id="sidebar.left">
+        <div class="side-title side-heading"><span>화면</span><button id="sidebar-toggle" type="button" aria-controls="sidebar-content" aria-expanded="true" aria-label="사이드바 접기" data-ui-id="sidebar.toggle">&lt;</button></div>
+        <div id="sidebar-content">
       <div class="side-group" data-ui-id="sidebar.views">
-        <div class="side-title">화면</div>
         <nav id="views">
           <button data-view="rows" class="on" data-ui-id="sidebar.views.rows">행</button>
           <button data-view="preview" data-ui-id="sidebar.views.preview">Preview</button>
@@ -42,24 +44,24 @@
       </div>
       <div class="side-bottom">
         <div id="help-slot"></div>
-        <div id="inspector-slot"></div>
+      </div>
       </div>
     </aside>
+    <div id="inspector-slot" data-ui-id="inspector.control"></div>
 
     <div class="center">
       <!-- View header: between app.header and the view, right of the left sidebar. Holds per-view controls. -->
       <div class="view-header" data-ui-id="view.header">
         <div class="view-title" data-ui-id="view.header.title"><strong id="view-name">행</strong><span id="view-suite" class="muted"></span></div>
+        <div id="rows-toolbar" class="toolbar" data-ui-id="view.header.rows">
+          <input id="filter" type="search" placeholder="ID·내용 검색" aria-label="ID·내용 검색" data-ui-id="rows.filter">
+          <button id="new-tc" data-ui-id="rows.new">TC 관리</button>
+          <span id="row-count" class="muted" data-ui-id="rows.count"></span>
+        </div>
         <div id="view-actions" class="view-actions" data-ui-id="view.header.actions"></div>
       </div>
       <main id="main">
         <section id="view-rows" class="view on" data-ui-id="view.rows">
-          <div class="toolbar">
-            <input id="filter" type="search" placeholder="ID·내용 검색" data-ui-id="rows.filter">
-            <button id="new-tc" data-ui-id="rows.new">새 TC</button>
-            <span id="row-count" class="muted" data-ui-id="rows.count"></span>
-            <span class="muted hint">행을 우클릭하면 삭제할 수 있습니다.</span>
-          </div>
           <div class="table-wrap" data-ui-id="rows.table"><table id="rows" class="grid"></table></div>
           <ul id="row-issues" class="issues" data-ui-id="rows.issues"></ul>
         </section>
@@ -133,6 +135,7 @@
       <div id="detail" class="detail-inner"></div>
     </aside>
 
+    <nav id="sheet-tabs" class="sheet-tabs" role="tablist" aria-label="시트" data-ui-id="footer.sheets"></nav>
     <footer class="footer" data-ui-id="footer">
       <button id="dirty" type="button" class="dirty" hidden data-ui-id="footer.dirty" title="저장 열기"><span class="dot"></span><span id="dirty-text"></span></button>
       <div id="status" class="status" role="status" data-ui-id="footer.status"></div>

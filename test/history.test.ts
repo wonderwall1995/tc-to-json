@@ -77,6 +77,22 @@ test("a TC removed from both sides gets a deleted mark once", async () => {
   }
 });
 
+test("separate history survives deleting and recreating the current JSON with the same TC ID", async () => {
+  const t = await setup([["ID", "동작", "결과"], ["T1", "original", ""]]);
+  try {
+    await t.sync();
+    const log = await readFile(t.history.path("T1"), "utf8");
+    await t.store.delete("T1");
+    assert.equal(await readFile(t.history.path("T1"), "utf8"), log);
+    await t.store.write("T1", { ID: "T1", 동작: "recreated", 결과: "" });
+    assert.equal((await t.history.read("T1")).length, 1); // local write alone does not record a revision
+    await t.sync();
+    const revisions = await t.history.read("T1");
+    assert.deepEqual(revisions.map((r) => [r.rev, r.fields.동작]), [[1, "original"], [2, "recreated"]]);
+    assert.deepEqual(await t.history.read("new-id"), []);
+  } finally { await t.cleanup(); }
+});
+
 test("restore keeps execution values, and the next sync carries it to the sheet", async () => {
   const t = await setup([
     ["ID", "동작", "결과"],

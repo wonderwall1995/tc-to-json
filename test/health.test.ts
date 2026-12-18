@@ -68,19 +68,20 @@ test("STALE: a related CED note changed after the last revision; reviewedAt clea
   assert.equal(h.state, "UNVERIFIED");
 });
 
-test("UNVERIFIED: no evidence, unconfirmed note, CED not available, no context column", () => {
-  assert.equal(diagnose(input("")).state, "UNVERIFIED");
-  assert.equal(diagnose(input({ memo: "x" })).state, "UNVERIFIED");
+test("optional evidence and absent CED/context are not problems; explicit unchecked references remain UNVERIFIED", () => {
+  assert.equal(diagnose(input("")).state, "VALID");
+  assert.deepEqual(diagnose(input("")).reasons, []);
+  assert.equal(diagnose(input({ memo: "x" })).state, "VALID");
   assert.equal(diagnose(input({ ced: ["grade"] })).state, "UNVERIFIED");
   assert.equal(diagnose(input({ db: ["users.unknown"] })).state, "UNVERIFIED");
-  // empty CED folder: references are unchecked, not broken
-  assert.equal(diagnose(input({ ced: ["nope"] }, { ced: { notes: [], issues: ["CED 폴더 없음"] } })).state, "UNVERIFIED");
-  assert.equal(diagnose(input({ ced: ["balance"] }, { contextColumn: undefined })).state, "UNVERIFIED");
+  // An absent optional catalog is not a Health issue.
+  assert.equal(diagnose(input({ ced: ["nope"] }, { ced: { notes: [], issues: ["CED 폴더 없음"] } })).state, "VALID");
+  assert.equal(diagnose(input({ ced: ["balance"] }, { contextColumn: undefined })).state, "VALID");
 });
 
 test("summarize counts in priority order", () => {
   const s = summarize([diagnose(input({ ced: ["balance"] })), diagnose(input({ ced: ["nope"] })), diagnose(input(""))]);
-  assert.deepEqual(s, [["DEPRECATED", 0], ["BROKEN", 1], ["CONFLICTED", 0], ["STALE", 0], ["UNVERIFIED", 1], ["VALID", 1]]);
+  assert.deepEqual(s, [["DEPRECATED", 0], ["BROKEN", 1], ["CONFLICTED", 0], ["STALE", 0], ["UNVERIFIED", 0], ["VALID", 2]]);
 });
 
 test("context validates status and reviewedAt", () => {

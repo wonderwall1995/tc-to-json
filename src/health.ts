@@ -28,7 +28,7 @@ export interface HealthInput {
   name: string;
   fields: Fields;
   contextColumn?: string;
-  /** Undefined or without notes: references cannot be checked (UNVERIFIED, not BROKEN). */
+  /** Optional catalog. Its absence alone is not a Health problem. */
   ced?: CedIndex;
   fragments?: Fragments;
   /** Time of the TC's last revision in history (ISO); undefined when it has none. */
@@ -77,18 +77,15 @@ export function diagnose(input: HealthInput): Health {
   for (const c of input.sheet?.conflicts ?? []) add("CONFLICTED", c);
 
   // Context and references.
-  if (!input.contextColumn) {
-    add("UNVERIFIED", "설정 contextColumn이 없어 근거를 읽을 수 없음");
-  } else if (ctx.errors.length && !ctx.value) {
+  if (input.contextColumn && ctx.errors.length && !ctx.value) {
     add("BROKEN", `맥락 오류: ${ctx.errors.join("; ")}`);
-  } else {
+  } else if (input.contextColumn) {
     const db = strings(ctx.value?.db);
     const cedRefs = strings(ctx.value?.ced);
     // An empty CED folder says nothing about the references: not broken, just unchecked.
     const ced = input.ced && input.ced.notes.length > 0 ? input.ced : undefined;
     if (!ced) {
       for (const e of ctx.errors) add("BROKEN", `맥락 오류: ${e}`);
-      if (db.length + cedRefs.length > 0) add("UNVERIFIED", "CED 노트가 없어 참조를 확인하지 못함");
     } else {
       for (const f of checkRefs([{ name: input.name, fields: input.fields }], input.contextColumn, ced)) {
         if (BROKEN.has(f.kind)) add("BROKEN", `${REFS_BROKEN_LABEL[f.kind]}${f.ref ? ` "${f.ref}"` : ""}: ${f.detail}`);
@@ -103,7 +100,6 @@ export function diagnose(input: HealthInput): Health {
       else if (l.state === "meaning") add("STALE", `${linkText(l)}: TC를 고치거나 '변경 없음' 검토(review)`);
       else if (l.state === "pending" || l.state === "unsynced") add("UNVERIFIED", linkText(l));
     }
-    if (db.length + cedRefs.length + reqs.length === 0) add("UNVERIFIED", "맥락에 db·ced·requirements 근거 없음");
   }
 
   const states = new Set(reasons.map((r) => r.state));
